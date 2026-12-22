@@ -16,6 +16,10 @@ Pick photos directly from your phone, frame them with smooth GPU-accelerated pin
 | --- | --- | --- | --- | --- |
 | `inkcard-A0-6` | `552 × 768` px (portrait) | 6-Color E-Ink (Black, White, Yellow, Red, Green, Blue) | Up to 6 active (`30s`–`18h 12m 15s`) | Bluetooth Low Energy (NUS) |
 
+<p align="center">
+  <img src="docs/assets/tinta_splash.png" alt="Tinta on a 6-color E-Ink display mockup" width="280" />
+</p>
+
 ---
 
 ## Key Features
