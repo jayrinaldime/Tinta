@@ -4,9 +4,9 @@
 
 # Tinta
 
-**Tinta** (`tinta.jayrinaldi.me`) is a native Kotlin + Jetpack Compose Android companion app for 6-color E-Ink displays (`552 × 768` px, Bluetooth Low Energy).
+**Tinta** is a native Kotlin + Jetpack Compose Android companion app for 6-color E-Ink displays.
 
-Pick photos directly from your phone, frame them with smooth GPU-accelerated pinch-to-zoom and pan, add multilingual text and emojis, inspect a true-to-hardware 6-color dithered preview before sending anything, save reusable slideshow projects locally, and upload to one or more displays over BLE.
+Pick photos directly from your phone, frame them with smooth GPU-accelerated pinch-to-zoom and pan, add multilingual text and emojis, inspect a true-to-hardware 6-color dithered preview before sending anything, save reusable slideshow projects locally, and upload to one or more displays wirelessly.
 
 ---
 
