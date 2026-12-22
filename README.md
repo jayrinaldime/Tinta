@@ -56,20 +56,6 @@ Tinta follows strict least-privilege design:
 
 ---
 
-## Build & Verify
-
-```bash
-export ANDROID_HOME=/path/to/Android/sdk
-export JAVA_HOME="/path/to/JDK"
-
-cd android
-./gradlew clean testDebugUnitTest ktlintCheck lintDebug assembleDebug
-```
-
-Debug APK output: `android/app/build/outputs/apk/debug/app-debug.apk`
-
----
-
 ## Module Structure
 
 | Module | Purpose |
