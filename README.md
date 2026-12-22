@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/tinta_icon.svg" alt="Tinta app icon" width="128" height="128" />
+</p>
+
 # Tinta
 
 **Tinta** (`tinta.jayrinaldi.me`) is a native Kotlin + Jetpack Compose Android companion app for 6-color E-Ink displays (`552 × 768` px, Bluetooth Low Energy).
