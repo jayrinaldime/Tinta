@@ -26,7 +26,7 @@ Pick photos directly from your phone, frame them with smooth GPU-accelerated pin
 
 - **Studio Editor**
   - Direct pinch-to-zoom, pan, rotate (`90°`), and double-tap reset inside an exact `552 × 768` physical E-Ink bezel frame.
-  - Smooth 60/120 FPS live gestures (`graphicsLayer`) paired with a conflated two-pass renderer (fast interactive preview + full-resolution settle pass).
+  - Smooth GPU-accelerated live gestures (`graphicsLayer`) paired with a conflated two-pass renderer (fast interactive preview + full-resolution settle pass).
   - **Composite-first 6-color dithering:** Photos, text, and **emojis** are composited before a single dithering pass (`Vibrant` calibrated Floyd-Steinberg, `Atkinson` adaptive optimizer, or `Crisp` exact sRGB) with collapsible Brightness, Contrast, and Saturation sliders.
   - **Compare Original** toggle showing the un-dithered photo alongside all user-added text and emojis.
 - **Multilingual Text & Meme Overlays**

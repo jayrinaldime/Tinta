@@ -245,7 +245,7 @@ flowchart LR
 
 - **Why composite text & emojis *before* dithering?** Drawing text and **emojis** onto the adjusted full-color image *before* a single `EInkDitherer.quantize(...)` pass lets colorful emojis dither naturally into the 6-color E-Ink palette instead of being flat-thresholded. Matching exact hardware palette text colors to the active quantization palette keeps pure text sharp with zero error bleeding, while halving quantization work (1 pass instead of 2).
 - **Compare Original Parity:** Text and emoji layers are also drawn onto the un-dithered `originalCroppedBitmap` in true sRGB colors so toggling **Compare Original** never hides user-added text.
-- **Interactive 60/120 FPS Framing & Exact Selection Bounds:**
+- **Interactive Framing & Exact Selection Bounds:**
   - `EInkBezelCanvas` applies live pinch-to-zoom and pan deltas via GPU `graphicsLayer` while fingers are down, committing the transform on lift.
   - `MainActivity` runs a `snapshotFlow().conflate()` fast half-res preview loop (never cancelled mid-frame) followed by a `140ms`-debounced full `552 × 768` settle render, JSON save, and `.thumb.png` cache write (zero disk I/O during drag frames).
   - The orange selection outline and tap hit target measure the exact same `StaticLayout` parameters as `EInkPreviewRenderer.drawTextLayer` for 1:1 visual alignment.
