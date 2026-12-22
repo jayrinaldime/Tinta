@@ -1,0 +1,308 @@
+package com.tinta.feature.slideshow
+
+import androidx.lifecycle.ViewModel
+import com.tinta.core.model.DEFAULT_MAX_SLIDESHOW_SLOTS
+import com.tinta.core.model.DEFAULT_SWITCH_INTERVAL_SEC
+import com.tinta.core.model.MAX_SWITCH_INTERVAL_SEC
+import com.tinta.core.model.MIN_SWITCH_INTERVAL_SEC
+import com.tinta.core.model.SlideItem
+import com.tinta.core.model.SlideshowConfig
+import com.tinta.core.model.activeSlidesForUpload
+import com.tinta.core.model.clampSwitchInterval
+import com.tinta.core.storage.DraftManager
+import com.tinta.core.storage.ProjectRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/**
+ * UI state for the unlimited Slideshow queue (top 6 active + Standby).
+ */
+data class SlideshowUiState(
+    val activeProjectId: String? = null,
+    val slides: List<SlideItem> = emptyList(),
+    val switchIntervalSec: Int = DEFAULT_SWITCH_INTERVAL_SEC,
+    val maxActiveSlots: Int = DEFAULT_MAX_SLIDESHOW_SLOTS,
+    val isCustomIntervalSelected: Boolean = false,
+    val fullscreenInitialIndex: Int? = null,
+) {
+    val activeSlides: List<SlideItem>
+        get() = slides.activeSlidesForUpload(maxActiveSlots)
+
+    val standbySlides: List<SlideItem>
+        get() = if (slides.size > maxActiveSlots) slides.drop(maxActiveSlots) else emptyList()
+
+    val hasStandby: Boolean
+        get() = slides.size > maxActiveSlots
+
+    val activeCount: Int
+        get() = activeSlides.size
+
+    val totalCount: Int
+        get() = slides.size
+}
+
+/**
+ * Preset duration chips shown in the 3 × 2 **Switch Every** picker.
+ */
+object SwitchIntervalPresets {
+    val presetSeconds: List<Int> = listOf(30, 300, 1_800, 3_600, 7_200)
+
+    fun formatDurationShort(totalSeconds: Int): String {
+        val clamped = clampSwitchInterval(totalSeconds)
+        val hours = clamped / 3_600
+        val minutes = (clamped % 3_600) / 60
+        val seconds = clamped % 60
+        return buildString {
+            if (hours > 0) append("${hours}h")
+            if (minutes > 0) {
+                if (isNotEmpty()) append(' ')
+                append("${minutes}m")
+            }
+            if (seconds > 0 || isEmpty()) {
+                if (isNotEmpty()) append(' ')
+                append("${seconds}s")
+            }
+        }
+    }
+
+    fun splitHms(totalSeconds: Int): Triple<Int, Int, Int> {
+        val clamped = clampSwitchInterval(totalSeconds)
+        val hours = clamped / 3_600
+        val minutes = (clamped % 3_600) / 60
+        val seconds = clamped % 60
+        return Triple(hours, minutes, seconds)
+    }
+
+    fun combineHmsClamped(
+        hours: Int,
+        minutes: Int,
+        seconds: Int,
+    ): Int {
+        val safeH = hours.coerceIn(0, 23)
+        val safeM = minutes.coerceIn(0, 59)
+        val safeS = seconds.coerceIn(0, 59)
+        val total = (safeH.toLong() * 3_600L) + (safeM.toLong() * 60L) + safeS.toLong()
+        return total.coerceIn(MIN_SWITCH_INTERVAL_SEC.toLong(), MAX_SWITCH_INTERVAL_SEC.toLong()).toInt()
+    }
+}
+
+/**
+ * State holder for the Tinta Slideshow Queue.
+ *
+ * Auto-saves `slideshow.json` immediately on reorder, interval change, or deletion
+ * without mutating any slide UUIDs.
+ */
+class SlideshowViewModel(
+    private val projectRepository: ProjectRepository? = null,
+    private val draftManager: DraftManager? = null,
+) : ViewModel() {
+    private val _uiState = MutableStateFlow(SlideshowUiState())
+    val uiState: StateFlow<SlideshowUiState> = _uiState.asStateFlow()
+
+    /**
+     * Replaces the queue contents with [slides] and [slideshow] for project [projectId]
+     * (or `null` for an unnamed draft).
+     */
+    fun loadQueue(
+        projectId: String?,
+        slides: List<SlideItem>,
+        slideshow: SlideshowConfig,
+        maxActiveSlots: Int = DEFAULT_MAX_SLIDESHOW_SLOTS,
+    ) {
+        val clamped = clampSwitchInterval(slideshow.switchIntervalSec)
+        val ordered =
+            if (slideshow.slideOrder.isEmpty()) {
+                slides
+            } else {
+                val byId = slides.associateBy { it.id }
+                val fromOrder = slideshow.slideOrder.mapNotNull { byId[it] }
+                val orderSet = slideshow.slideOrder.toSet()
+                val extras = slides.filterNot { it.id in orderSet }
+                fromOrder + extras
+            }
+        _uiState.value =
+            SlideshowUiState(
+                activeProjectId = projectId,
+                slides = ordered,
+                switchIntervalSec = clamped,
+                maxActiveSlots = maxActiveSlots.coerceAtLeast(1),
+                isCustomIntervalSelected = clamped !in SwitchIntervalPresets.presetSeconds,
+            )
+    }
+
+    /**
+     * Reloads slides and `slideshow.json` from [projectRepository] (when named) or
+     * [draftManager] (when unnamed).
+     */
+    fun refreshFromStorage(projectId: String?) {
+        if (projectId != null) {
+            val loaded = projectRepository?.loadProject(projectId) ?: return
+            loadQueue(
+                projectId = loaded.metadata.id,
+                slides = loaded.slides,
+                slideshow = loaded.slideshow,
+                maxActiveSlots = loaded.metadata.targetDevice.maxSlideshowSlots,
+            )
+        } else {
+            val manager = draftManager ?: return
+            loadQueue(
+                projectId = null,
+                slides = manager.loadDraftSlides(),
+                slideshow = manager.loadDraftSlideshow(),
+            )
+        }
+    }
+
+    /**
+     * Adds or updates a slide in the queue without changing existing slide UUIDs or positions.
+     */
+    fun upsertSlide(slide: SlideItem) {
+        _uiState.update { state ->
+            val index = state.slides.indexOfFirst { it.id == slide.id }
+            val nextSlides =
+                if (index >= 0) {
+                    state.slides.toMutableList().apply { set(index, slide) }
+                } else {
+                    state.slides + slide
+                }
+            state.copy(slides = nextSlides)
+        }
+        persistSlideshow()
+    }
+
+    /**
+     * Reorders the slide from [fromIndex] to [toIndex] while keeping every slide UUID intact.
+     * Supports promoting any Standby slide (`07+`) directly into Active slots (`01`–`06`).
+     */
+    fun moveSlide(
+        fromIndex: Int,
+        toIndex: Int,
+    ) {
+        val current = _uiState.value.slides
+        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) {
+            return
+        }
+        val next = current.toMutableList()
+        val moved = next.removeAt(fromIndex)
+        next.add(toIndex, moved)
+        _uiState.update { it.copy(slides = next) }
+        persistSlideshow()
+    }
+
+    /**
+     * Removes the slide with [slideId] from the queue and deletes its files from storage.
+     */
+    fun deleteSlide(slideId: String) {
+        val state = _uiState.value
+        val next = state.slides.filterNot { it.id == slideId }
+        if (next.size == state.slides.size) {
+            return
+        }
+        _uiState.update { current ->
+            val nextFullscreen =
+                when {
+                    current.fullscreenInitialIndex == null -> null
+                    next.isEmpty() -> null
+                    else -> current.fullscreenInitialIndex.coerceAtMost(next.lastIndex)
+                }
+            current.copy(
+                slides = next,
+                fullscreenInitialIndex = nextFullscreen,
+            )
+        }
+        val projectId = state.activeProjectId
+        if (projectId != null) {
+            projectRepository?.deleteSlide(projectId, slideId)
+        } else {
+            persistSlideshow()
+        }
+    }
+
+    /**
+     * Selects a preset switch interval (or clamps any provided value to `30..65535` seconds).
+     */
+    fun setPresetInterval(seconds: Int) {
+        val clamped = clampSwitchInterval(seconds)
+        _uiState.update {
+            it.copy(
+                switchIntervalSec = clamped,
+                isCustomIntervalSelected = false,
+            )
+        }
+        persistSlideshow()
+    }
+
+    /**
+     * Switches the **Switch Every** picker into Custom H/M/S mode.
+     */
+    fun selectCustomIntervalMode() {
+        _uiState.update { it.copy(isCustomIntervalSelected = true) }
+    }
+
+    /**
+     * Applies custom hours/minutes/seconds clamped to `30s..18h 12m 15s` (`65,535s`).
+     */
+    fun setCustomIntervalHms(
+        hours: Int,
+        minutes: Int,
+        seconds: Int,
+    ) {
+        val clamped = SwitchIntervalPresets.combineHmsClamped(hours, minutes, seconds)
+        _uiState.update {
+            it.copy(
+                switchIntervalSec = clamped,
+                isCustomIntervalSelected = true,
+            )
+        }
+        persistSlideshow()
+    }
+
+    /**
+     * Applies a custom interval in raw seconds, clamped to `30..65535`.
+     */
+    fun setCustomIntervalSeconds(seconds: Int) {
+        val clamped = clampSwitchInterval(seconds)
+        _uiState.update {
+            it.copy(
+                switchIntervalSec = clamped,
+                isCustomIntervalSelected = true,
+            )
+        }
+        persistSlideshow()
+    }
+
+    fun openFullscreen(index: Int = 0) {
+        val slides = _uiState.value.slides
+        if (slides.isEmpty()) return
+        _uiState.update { it.copy(fullscreenInitialIndex = index.coerceIn(0, slides.lastIndex)) }
+    }
+
+    fun closeFullscreen() {
+        _uiState.update { it.copy(fullscreenInitialIndex = null) }
+    }
+
+    fun currentSlideshowConfig(): SlideshowConfig {
+        val state = _uiState.value
+        return SlideshowConfig(
+            switchIntervalSec = clampSwitchInterval(state.switchIntervalSec),
+            slideOrder = state.slides.map { it.id },
+        )
+    }
+
+    private fun persistSlideshow() {
+        val state = _uiState.value
+        val config =
+            SlideshowConfig(
+                switchIntervalSec = clampSwitchInterval(state.switchIntervalSec),
+                slideOrder = state.slides.map { it.id },
+            )
+        val projectId = state.activeProjectId
+        if (projectId != null) {
+            projectRepository?.updateSlideshow(projectId, config)
+        } else {
+            draftManager?.updateDraftSlideshow(config)
+        }
+    }
+}

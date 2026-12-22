@@ -1,0 +1,32 @@
+# Original binary APKs / XAPKs & extracted source APK
+*.apk
+*.xapk
+src_apk/
+
+# Local planning & agent instructions
+GEMINI.md
+epics/
+
+# Local secrets & device identifiers
+.env
+data/
+
+# Android / Gradle local files
+android/local.properties
+android/.gradle/
+android/build/
+android/**/build/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# OS & editor
+.DS_Store
+*.swp
+*.swo

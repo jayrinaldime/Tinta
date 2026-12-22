@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=768, height=552, initial-scale=1.0" />
+  <title>Kanji Flashcard (Landscape) — 夢 (768×552)</title>
+  <style>
+    /* Designed specifically for Inkcard-A0-6 rotated landscape (768x552, 6-color E-Ink, rounded bezel).
+       Rotate 90° CW or CCW to 552x768 before uploading with scripts/upload_image.py. */
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 768px;
+      height: 552px;
+      overflow: hidden;
+      background: #FFFFFF;
+      color: #000000;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+    }
+
+    .card {
+      width: 768px;
+      height: 552px;
+      /* Safe inset so nothing clips under the display's rounded bezel corners */
+      padding: 36px 40px 36px 40px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 20px;
+      background: #FFFFFF;
+    }
+
+    /* Header bar */
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 12px;
+      border-bottom: 4px solid #000000;
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .badge {
+      background: #0000FF;
+      color: #FFFFFF;
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      padding: 6px 14px;
+      border-radius: 6px;
+      text-transform: uppercase;
+    }
+
+    .meta {
+      font-size: 18px;
+      font-weight: 700;
+      color: #000000;
+      letter-spacing: 0.04em;
+    }
+
+    .battery {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 18px;
+      font-weight: 800;
+      color: #000000;
+    }
+
+    /* Main two-column split */
+    .main {
+      flex: 1;
+      display: flex;
+      align-items: stretch;
+      gap: 32px;
+      min-height: 0;
+    }
+
+    /* Left half: Giant Kanji */
+    .kanji-zone {
+      width: 340px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #FFFF00;
+      border: 4px solid #000000;
+      border-radius: 24px;
+    }
+
+    .kanji {
+      font-size: 270px;
+      line-height: 1;
+      font-weight: 700;
+      color: #000000;
+      font-family: "Hiragino Mincho ProN", "Yu Mincho", "Hiragino Kaku Gothic ProN", serif;
+      transform: translateY(-6px);
+    }
+
+    /* Right half: Readings + Meaning + Example */
+    .info-zone {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-width: 0;
+    }
+
+    .readings {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .reading-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .pill {
+      width: 66px;
+      text-align: center;
+      font-size: 17px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      padding: 6px 0;
+      border-radius: 6px;
+      color: #FFFFFF;
+      flex-shrink: 0;
+    }
+
+    .pill-on {
+      background: #FF0000;
+    }
+
+    .pill-kun {
+      background: #0000FF;
+    }
+
+    .kana {
+      font-size: 32px;
+      font-weight: 700;
+      color: #000000;
+    }
+
+    .romaji {
+      font-size: 22px;
+      font-weight: 600;
+      color: #000000;
+      margin-left: auto;
+    }
+
+    .meaning-box {
+      border-top: 4px solid #000000;
+      padding-top: 14px;
+    }
+
+    .meaning-main {
+      font-size: 58px;
+      font-weight: 900;
+      letter-spacing: 0.02em;
+      line-height: 1.05;
+      color: #000000;
+      text-transform: uppercase;
+    }
+
+    .meaning-sub {
+      margin-top: 6px;
+      font-size: 21px;
+      font-weight: 600;
+      color: #000000;
+    }
+
+    .example {
+      background: #000000;
+      color: #FFFFFF;
+      padding: 12px 16px;
+      border-radius: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 19px;
+      font-weight: 700;
+    }
+
+    .example-jp {
+      color: #FFFF00;
+      font-size: 21px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div class="header-left">
+        <div class="badge">JLPT N3</div>
+        <div class="meta">13 STROKES</div>
+      </div>
+      <div class="battery">
+        <span>74%</span>
+        <svg width="44" height="22" viewBox="0 0 44 22" xmlns="http://www.w3.org/2000/svg">
+          <rect x="1.5" y="1.5" width="36" height="19" rx="4" fill="#FFFFFF" stroke="#000000" stroke-width="3"/>
+          <rect x="5" y="5" width="21.5" height="12" rx="1.5" fill="#00FF00"/>
+          <rect x="39.5" y="6.5" width="3.5" height="9" rx="1.5" fill="#000000"/>
+        </svg>
+      </div>
+    </div>
+
+    <div class="main">
+      <div class="kanji-zone">
+        <div class="kanji">夢</div>
+      </div>
+
+      <div class="info-zone">
+        <div class="readings">
+          <div class="reading-row">
+            <span class="pill pill-on">ON</span>
+            <span class="kana">ム</span>
+            <span class="romaji">mu</span>
+          </div>
+          <div class="reading-row">
+            <span class="pill pill-kun">KUN</span>
+            <span class="kana">ゆめ</span>
+            <span class="romaji">yume</span>
+          </div>
+        </div>
+
+        <div class="meaning-box">
+          <div class="meaning-main">Dream</div>
+          <div class="meaning-sub">vision · wish · illusion</div>
+        </div>
+
+        <div class="example">
+          <span class="example-jp">夢中 (むちゅう)</span>
+          <span>absorbed in</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

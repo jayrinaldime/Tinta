@@ -1,0 +1,160 @@
+package com.tinta.core.model
+
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.UUID
+
+class ModelValidationTest {
+    private val json = Json { prettyPrint = false }
+
+    @Test
+    fun clampSwitchIntervalEnforcesHardwareBounds() {
+        assertEquals(MIN_SWITCH_INTERVAL_SEC, clampSwitchInterval(-10))
+        assertEquals(MIN_SWITCH_INTERVAL_SEC, clampSwitchInterval(0))
+        assertEquals(MIN_SWITCH_INTERVAL_SEC, clampSwitchInterval(29))
+        assertEquals(MIN_SWITCH_INTERVAL_SEC, clampSwitchInterval(30))
+        assertEquals(1800, clampSwitchInterval(1800))
+        assertEquals(MAX_SWITCH_INTERVAL_SEC, clampSwitchInterval(65_535))
+        assertEquals(MAX_SWITCH_INTERVAL_SEC, clampSwitchInterval(65_536))
+        assertEquals(MAX_SWITCH_INTERVAL_SEC, clampSwitchInterval(999_999))
+    }
+
+    @Test
+    fun activeSlidesForUploadSlicesToMaxSlots() {
+        val nineIds = List(9) { newEntityId() }
+        val configNine = SlideshowConfig(slideOrder = nineIds)
+        val activeFromNine = configNine.activeSlidesForUpload()
+        assertEquals(6, activeFromNine.size)
+        assertEquals(nineIds.take(6), activeFromNine)
+
+        val fourIds = List(4) { newEntityId() }
+        val configFour = SlideshowConfig(slideOrder = fourIds)
+        assertEquals(fourIds, configFour.activeSlidesForUpload())
+
+        val emptyConfig = SlideshowConfig(slideOrder = emptyList())
+        assertTrue(emptyConfig.activeSlidesForUpload().isEmpty())
+
+        assertEquals(nineIds.take(4), nineIds.activeSlidesForUpload(maxSlideshowSlots = 4))
+    }
+
+    @Test
+    fun targetDeviceSpecCompatibilityChecksDimensionsAndColorCount() {
+        val base = TargetDeviceSpec(model = "inkcard-A0-6", width = 552, height = 768, colorCount = 6)
+        val sameSpecDifferentModel =
+            TargetDeviceSpec(model = "desk-clone", width = 552, height = 768, colorCount = 6)
+        val differentWidth =
+            TargetDeviceSpec(model = "inkcard-A0-6", width = 600, height = 768, colorCount = 6)
+        val differentHeight =
+            TargetDeviceSpec(model = "inkcard-A0-6", width = 552, height = 800, colorCount = 6)
+        val differentColors =
+            TargetDeviceSpec(model = "inkcard-A0-4", width = 552, height = 768, colorCount = 4)
+
+        assertTrue(base.isCompatibleWith(sameSpecDifferentModel))
+        assertFalse(base.isCompatibleWith(differentWidth))
+        assertFalse(base.isCompatibleWith(differentHeight))
+        assertFalse(base.isCompatibleWith(differentColors))
+    }
+
+    @Test
+    fun projectMetadataRoundTripsLosslessly() {
+        val original =
+            ProjectMetadata(
+                name = "Japan Trip",
+                targetDevice = TargetDeviceSpec(),
+                createdAtEpochMs = 1_797_944_700_000L,
+                updatedAtEpochMs = 1_797_945_120_000L,
+            )
+
+        val encoded = json.encodeToString(original)
+        val decoded = json.decodeFromString<ProjectMetadata>(encoded)
+        assertEquals(original, decoded)
+    }
+
+    @Test
+    fun slideshowConfigRoundTripsLosslessly() {
+        val original =
+            SlideshowConfig(
+                switchIntervalSec = clampSwitchInterval(3_600),
+                slideOrder = List(3) { newEntityId() },
+            )
+
+        val encoded = json.encodeToString(original)
+        val decoded = json.decodeFromString<SlideshowConfig>(encoded)
+        assertEquals(original, decoded)
+    }
+
+    @Test
+    fun slideItemWithMultilingualTextLayersRoundTripsLosslessly() {
+        val englishLayer =
+            TextLayer(
+                text = "Kyoto Sunset",
+                x = 0.5f,
+                y = 0.12f,
+                sizeSp = 40f,
+                rotationDeg = 4.25f,
+                font = TextFont.CLEAN,
+                colorHex = "#FFFF00",
+                style = TextBoxStyle.PILL,
+            )
+        val japaneseLayer =
+            TextLayer(
+                text = "京都の夕日",
+                x = 0.5f,
+                y = 0.85f,
+                sizeSp = 36f,
+                rotationDeg = -6.5f,
+                font = TextFont.MEME,
+                colorHex = "#FFFFFF",
+                style = TextBoxStyle.OUTLINE,
+            )
+        val original =
+            SlideItem(
+                label = "Kyoto Sunset",
+                sourceWidth = 1536,
+                sourceHeight = 2048,
+                transform = CropTransform(scale = 1.35f, offsetX = -0.04f, offsetY = 0.08f, rotationDegrees = 90),
+                adjustments =
+                    ImageAdjustments(
+                        preset = ProcessingPreset.ADAPTIVE_ATKINSON,
+                        brightness = 1.12f,
+                        contrast = 1.05f,
+                        saturation = 1.20f,
+                        simulatePhysicalEInk = true,
+                    ),
+                textLayers = listOf(englishLayer, japaneseLayer),
+            )
+
+        val encoded = json.encodeToString(original)
+        val decoded = json.decodeFromString<SlideItem>(encoded)
+        assertEquals(original, decoded)
+        assertEquals("京都の夕日", decoded.textLayers[1].text)
+        assertEquals(-6.5f, decoded.textLayers[1].rotationDeg)
+        assertEquals("#FFFF00", decoded.textLayers[0].colorHex)
+    }
+
+    @Test
+    fun generatedIdsAreValidUniqueUuids() {
+        val project =
+            ProjectMetadata(
+                name = "Desk Vibes",
+                createdAtEpochMs = 1L,
+                updatedAtEpochMs = 2L,
+            )
+        val slide = SlideItem(label = "Sample", sourceWidth = 552, sourceHeight = 768)
+        val textLayer = TextLayer(text = "Hello")
+
+        val ids = listOf(project.id, slide.id, textLayer.id, newEntityId(), newEntityId())
+        assertEquals(ids.size, ids.toSet().size)
+        ids.forEach { id ->
+            val parsed = UUID.fromString(id)
+            assertEquals(id, parsed.toString())
+            assertNotEquals("0", id)
+            assertNotEquals("1", id)
+        }
+    }
+}

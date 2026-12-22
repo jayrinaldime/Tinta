@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MemoInk Daily Task Card (552×768)</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 552px;
+      height: 768px;
+      overflow: hidden;
+      background: #FFFFFF;
+      color: #000000;
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: none;
+    }
+
+    .card {
+      width: 552px;
+      height: 768px;
+      padding: 40px 40px 38px 40px; /* Safe inset for rounded bezel corners */
+      background: #FFFFFF;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    /* Header row */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 14px;
+      border-bottom: 4px solid #000000;
+    }
+
+    .date-label {
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #000000;
+    }
+
+    .battery {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 20px;
+      font-weight: 800;
+      color: #000000;
+    }
+
+    /* Hero progress section */
+    .progress-section {
+      padding: 20px 0 20px 0;
+      border-bottom: 4px solid #000000;
+    }
+
+    .progress-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+
+    .progress-count {
+      font-size: 84px;
+      font-weight: 900;
+      line-height: 0.95;
+      letter-spacing: -0.03em;
+      color: #000000;
+    }
+
+    .progress-count .slash {
+      color: #0000FF;
+      margin: 0 4px;
+    }
+
+    .progress-status {
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #000000;
+      text-align: right;
+    }
+
+    .progress-status span {
+      display: block;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      margin-top: 4px;
+    }
+
+    /* Segmented bar (5 tasks) */
+    .segments {
+      display: flex;
+      gap: 10px;
+      height: 28px;
+    }
+
+    .seg {
+      flex: 1;
+      border: 4px solid #000000;
+      background: #FFFFFF;
+    }
+
+    .seg.done {
+      background: #00FF00;
+    }
+
+    .seg.active {
+      background: #FFFF00;
+    }
+
+    /* Task list */
+    .tasks-section {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 18px;
+      padding: 18px 0;
+    }
+
+    .section-label {
+      font-size: 18px;
+      font-weight: 900;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: #000000;
+      margin-bottom: -4px;
+    }
+
+    .task {
+      border: 4px solid #000000;
+      padding: 18px 22px 20px 36px;
+      background: #FFFFFF;
+      position: relative;
+    }
+
+    .task::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 14px;
+      background: #000000;
+    }
+
+    .task.primary::before {
+      background: #0000FF;
+    }
+
+    .task.secondary::before {
+      background: #000000;
+    }
+
+    .task-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      font-size: 15px;
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      border: 3px solid #000000;
+    }
+
+    .badge.now {
+      background: #FFFF00;
+      color: #000000;
+    }
+
+    .badge.next {
+      background: #FFFFFF;
+      color: #000000;
+    }
+
+    .task-num {
+      font-size: 16px;
+      font-weight: 800;
+      color: #000000;
+      letter-spacing: 0.04em;
+    }
+
+    .task-title {
+      font-size: 32px;
+      font-weight: 800;
+      line-height: 1.18;
+      color: #000000;
+      word-break: break-word;
+    }
+
+    /* Footer */
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 16px;
+      border-top: 4px solid #000000;
+      font-size: 18px;
+      font-weight: 800;
+      color: #000000;
+    }
+
+    .more-pill {
+      color: #FF0000;
+      letter-spacing: 0.03em;
+    }
+
+    .updated {
+      letter-spacing: 0.04em;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div class="date-label">MON · DEC 22</div>
+      <div class="battery">
+        <span>82%</span>
+        <svg width="38" height="20" viewBox="0 0 38 20" xmlns="http://www.w3.org/2000/svg" aria-label="Battery 82 percent">
+          <rect x="1.5" y="1.5" width="31" height="17" fill="#FFFFFF" stroke="#000000" stroke-width="3"/>
+          <rect x="33.5" y="6" width="3.5" height="8" fill="#000000"/>
+          <rect x="5" y="5" width="19" height="10" fill="#00FF00"/>
+        </svg>
+      </div>
+    </div>
+
+    <div class="progress-section">
+      <div class="progress-top">
+        <div class="progress-count">1<span class="slash">/</span>5</div>
+        <div class="progress-status">
+          COMPLETE
+          <span>4 LEFT TODAY</span>
+        </div>
+      </div>
+      <div class="segments" aria-label="1 of 5 tasks complete">
+        <div class="seg done"></div>
+        <div class="seg active"></div>
+        <div class="seg"></div>
+        <div class="seg"></div>
+        <div class="seg"></div>
+      </div>
+    </div>
+
+    <div class="tasks-section">
+      <div class="section-label">Up Next</div>
+
+      <div class="task primary">
+        <div class="task-meta">
+          <span class="badge now">NOW</span>
+          <span class="task-num">TASK 2</span>
+        </div>
+        <div class="task-title">Review PR #142 auth token refresh</div>
+      </div>
+
+      <div class="task secondary">
+        <div class="task-meta">
+          <span class="badge next">NEXT</span>
+          <span class="task-num">TASK 3</span>
+        </div>
+        <div class="task-title">Send Q1 roadmap notes to design team</div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <div class="more-pill">+ 2 MORE QUEUED</div>
+      <div class="updated">UPD 09:30</div>
+    </div>
+  </div>
+</body>
+</html>

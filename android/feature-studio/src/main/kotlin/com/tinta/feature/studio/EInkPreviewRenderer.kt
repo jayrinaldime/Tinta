@@ -1,0 +1,240 @@
+package com.tinta.feature.studio
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withTranslation
+import com.tinta.core.eink.ColumnMajorPacker
+import com.tinta.core.eink.EInkDitherer
+import com.tinta.core.eink.EInkPalette
+import com.tinta.core.eink.PhotoOptimizer
+import com.tinta.core.model.CropTransform
+import com.tinta.core.model.ImageAdjustments
+import com.tinta.core.model.PaletteType
+import com.tinta.core.model.TextBoxStyle
+import com.tinta.core.model.TextLayer
+
+/**
+ * Output of the E-Ink rendering pipeline used for both Studio preview and BLE upload packing.
+ */
+data class RenderedEInkResult(
+    val previewBitmap: Bitmap,
+    val originalCroppedBitmap: Bitmap,
+    val indices: IntArray,
+) {
+    fun packForHardware(
+        width: Int,
+        height: Int,
+    ): ByteArray = ColumnMajorPacker.pack4bpp(indices, width, height)
+}
+
+/**
+ * Renders a source [Bitmap] with crop transform, `:core-eink` adjustments & dithering, and
+ * composites crisp [TextLayer]s using exact hardware palette inks **after** photo dithering.
+ */
+object EInkPreviewRenderer {
+    fun render(
+        context: Context,
+        source: Bitmap,
+        transform: CropTransform,
+        adjustments: ImageAdjustments,
+        textLayers: List<TextLayer>,
+        targetWidth: Int = EInkPalette.DEFAULT_WIDTH,
+        targetHeight: Int = EInkPalette.DEFAULT_HEIGHT,
+        previewScaleDivisor: Int = 1,
+    ): RenderedEInkResult {
+        val w = (targetWidth / previewScaleDivisor.coerceAtLeast(1)).coerceAtLeast(64)
+        val h = (targetHeight / previewScaleDivisor.coerceAtLeast(1)).coerceAtLeast(64)
+
+        val cropped = createBitmap(w, h)
+        val cropCanvas = Canvas(cropped)
+        cropCanvas.drawColor(Color.WHITE)
+        drawTransformedSource(cropCanvas, source, transform, w, h)
+
+        val argb = IntArray(w * h)
+        cropped.getPixels(argb, 0, w, 0, 0, w, h)
+
+        val adjusted =
+            if (adjustments.useAppOptimizer) {
+                PhotoOptimizer.optimizeEInkPhoto6Color(argb, w, h)
+            } else {
+                PhotoOptimizer.applyBasicAdjustments(
+                    argb = argb,
+                    brightness = adjustments.brightness,
+                    contrast = adjustments.contrast,
+                    saturation = adjustments.saturation,
+                )
+            }
+
+        val palette = EInkPalette.paletteFor(adjustments.palette)
+        val displayPalette =
+            if (adjustments.simulatePhysicalEInk) EInkPalette.CALIBRATED_RGB else EInkPalette.SRGB_RGB
+
+        // Composite text and emoji layers onto the full-color adjusted image BEFORE dithering,
+        // so emojis dither naturally into the 6-color palette while exact palette text stays crisp.
+        val compositeArgb =
+            if (textLayers.isNotEmpty()) {
+                val originalCanvas = Canvas(cropped)
+                val compositeBitmap = createBitmap(w, h)
+                compositeBitmap.setPixels(adjusted, 0, w, 0, 0, w, h)
+                val canvas = Canvas(compositeBitmap)
+                val useCalibratedText = adjustments.palette == PaletteType.CALIBRATED
+                textLayers.forEach { layer ->
+                    // Draw on Compare Original bitmap in true sRGB colors (un-dithered)
+                    drawTextLayer(
+                        context = context,
+                        canvas = originalCanvas,
+                        layer = layer,
+                        width = w,
+                        height = h,
+                        simulatePhysical = false,
+                    )
+                    // Draw on adjusted composite bitmap prior to E-Ink dithering
+                    drawTextLayer(
+                        context = context,
+                        canvas = canvas,
+                        layer = layer,
+                        width = w,
+                        height = h,
+                        simulatePhysical = useCalibratedText,
+                    )
+                }
+                val pixels = IntArray(w * h)
+                compositeBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+                compositeBitmap.recycle()
+                pixels
+            } else {
+                adjusted
+            }
+
+        val indices = EInkDitherer.quantize(compositeArgb, w, h, palette, adjustments.dither)
+        val previewArgb = EInkDitherer.indicesToArgb(indices, displayPalette)
+
+        val previewBitmap = createBitmap(w, h)
+        previewBitmap.setPixels(previewArgb, 0, w, 0, 0, w, h)
+
+        return RenderedEInkResult(
+            previewBitmap = previewBitmap,
+            originalCroppedBitmap = cropped,
+            indices = indices,
+        )
+    }
+
+    private fun drawTransformedSource(
+        canvas: Canvas,
+        source: Bitmap,
+        transform: CropTransform,
+        targetWidth: Int,
+        targetHeight: Int,
+    ) {
+        val matrix = Matrix()
+        val srcCenterX = source.width / 2f
+        val srcCenterY = source.height / 2f
+        val rot = ((transform.rotationDegrees % 360) + 360) % 360
+        val effectiveSrcW = if (rot == 90 || rot == 270) source.height.toFloat() else source.width.toFloat()
+        val effectiveSrcH = if (rot == 90 || rot == 270) source.width.toFloat() else source.height.toFloat()
+
+        val coverScale = maxOf(targetWidth / effectiveSrcW, targetHeight / effectiveSrcH)
+        val totalScale = coverScale * transform.scale.coerceIn(MIN_CROP_SCALE, MAX_CROP_SCALE)
+
+        matrix.postTranslate(-srcCenterX, -srcCenterY)
+        matrix.postRotate(rot.toFloat())
+        matrix.postScale(totalScale, totalScale)
+        matrix.postTranslate(
+            targetWidth / 2f + transform.offsetX * targetWidth,
+            targetHeight / 2f + transform.offsetY * targetHeight,
+        )
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(source, matrix, paint)
+    }
+
+    private fun drawTextLayer(
+        context: Context,
+        canvas: Canvas,
+        layer: TextLayer,
+        width: Int,
+        height: Int,
+        simulatePhysical: Boolean,
+    ) {
+        if (layer.text.isEmpty()) return
+        val typeface = EInkFonts.androidTypeface(context, layer.font)
+        val fillColor = EInkPalette.mapHexToNearestPigment(layer.colorHex, simulatePhysical)
+        val isDarkFill = Color.red(fillColor) + Color.green(fillColor) + Color.blue(fillColor) < 280
+        val contrastColor =
+            if (isDarkFill) {
+                EInkPalette.argbOf(if (simulatePhysical) EInkPalette.CALIBRATED_RGB else EInkPalette.SRGB_RGB, 1)
+            } else {
+                EInkPalette.argbOf(if (simulatePhysical) EInkPalette.CALIBRATED_RGB else EInkPalette.SRGB_RGB, 0)
+            }
+
+        val scaleFactor = width / EInkPalette.DEFAULT_WIDTH.toFloat()
+        val textSizePx = layer.sizeSp * 2.1f * scaleFactor
+        val maxTextWidth = (width * 0.9f).toInt().coerceAtLeast(32)
+
+        val textPaint =
+            TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.typeface = typeface
+                this.textSize = textSizePx
+                this.color = fillColor
+                this.style = Paint.Style.FILL
+            }
+
+        val layout =
+            StaticLayout.Builder
+                .obtain(layer.text, 0, layer.text.length, textPaint, maxTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .build()
+
+        canvas.withTranslation(layer.x * width, layer.y * height) {
+            rotate(layer.rotationDeg)
+            translate(-layout.width / 2f, -layout.height / 2f)
+
+            when (layer.style) {
+                TextBoxStyle.OUTLINE -> {
+                    textPaint.style = Paint.Style.STROKE
+                    textPaint.strokeWidth = (textSizePx * 0.14f).coerceAtLeast(3f)
+                    textPaint.strokeJoin = Paint.Join.ROUND
+                    textPaint.color = contrastColor
+                    layout.draw(this)
+                    textPaint.style = Paint.Style.FILL
+                    textPaint.color = fillColor
+                    layout.draw(this)
+                }
+
+                TextBoxStyle.PILL -> {
+                    val padX = textSizePx * 0.35f
+                    val padY = textSizePx * 0.2f
+                    val bgPaint =
+                        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = contrastColor
+                            style = Paint.Style.FILL
+                        }
+                    val maxLineWidth = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
+                    val centerX = layout.width / 2f
+                    val rect =
+                        RectF(
+                            centerX - maxLineWidth / 2f - padX,
+                            -padY,
+                            centerX + maxLineWidth / 2f + padX,
+                            layout.height + padY,
+                        )
+                    drawRoundRect(rect, textSizePx * 0.3f, textSizePx * 0.3f, bgPaint)
+                    layout.draw(this)
+                }
+
+                TextBoxStyle.PLAIN -> {
+                    layout.draw(this)
+                }
+            }
+        }
+    }
+}

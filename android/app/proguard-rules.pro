@@ -1,0 +1,1 @@
+# MemoInk Controller ProGuard rules

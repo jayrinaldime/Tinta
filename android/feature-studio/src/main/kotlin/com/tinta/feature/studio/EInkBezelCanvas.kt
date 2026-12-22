@@ -1,0 +1,419 @@
+package com.tinta.feature.studio
+
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tinta.core.eink.EInkPalette
+import com.tinta.core.model.TextBoxStyle
+import com.tinta.core.model.TextLayer
+import kotlin.math.roundToInt
+
+private val BezelPaper = Color(0xFFE8E6DF)
+private val BezelInnerBorder = Color(0xFFC9C5BA)
+private val EmptyScreenBg = Color(0xFFDDDBD2)
+private val SelectionAmber = Color(0xFFF59E0B)
+
+/**
+ * Tactile `552:768` physical E-Ink hardware bezel with direct multi-touch photo framing
+ * (pinch-to-zoom, pan, double-tap reset — no zoom slider) and interactive text/meme layers.
+ */
+@Composable
+fun EInkBezelCanvas(
+    previewBitmap: Bitmap?,
+    hasPhoto: Boolean,
+    textLayers: List<TextLayer>,
+    selectedTextLayerId: String?,
+    onPickPhoto: () -> Unit,
+    onTransformDelta: (scaleFactor: Float, panDx: Float, panDy: Float) -> Unit,
+    onDoubleTapReset: () -> Unit,
+    onSelectTextLayer: (String?) -> Unit,
+    onMoveTextLayer: (id: String, dxNormalized: Float, dyNormalized: Float) -> Unit,
+    onScaleTextLayer: (id: String, scaleFactor: Float) -> Unit,
+    onRotateTextLayer: (id: String, deltaDeg: Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    // GPU-accelerated live gesture deltas applied directly via graphicsLayer at 60/120 FPS
+    // while fingers are down, then committed to the E-Ink renderer on lift.
+    var liveScale by remember { mutableFloatStateOf(1f) }
+    var livePanX by remember { mutableFloatStateOf(0f) }
+    var livePanY by remember { mutableFloatStateOf(0f) }
+    var isGesturing by remember { mutableStateOf(false) }
+
+    // Reset live preview transform as soon as the freshly rendered bitmap arrives after lift.
+    LaunchedEffect(previewBitmap) {
+        if (!isGesturing) {
+            liveScale = 1f
+            livePanX = 0f
+            livePanY = 0f
+        }
+    }
+
+    Box(
+        modifier =
+            modifier
+                .shadow(elevation = 14.dp, shape = RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(18.dp))
+                .background(BezelPaper)
+                .border(1.dp, Color(0xFFD2CEC3), RoundedCornerShape(18.dp))
+                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 20.dp),
+    ) {
+        BoxWithConstraints(
+            modifier =
+                Modifier
+                    .aspectRatio(EInkPalette.DEFAULT_WIDTH.toFloat() / EInkPalette.DEFAULT_HEIGHT.toFloat())
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(EmptyScreenBg)
+                    .border(1.dp, BezelInnerBorder, RoundedCornerShape(4.dp))
+                    .then(
+                        if (hasPhoto && selectedTextLayerId == null) {
+                            Modifier
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        isGesturing = true
+                                        var accZoom = 1f
+                                        var accPanX = 0f
+                                        var accPanY = 0f
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val zoomChange = event.calculateZoom()
+                                            val panChange = event.calculatePan()
+                                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                                accZoom = (accZoom * zoomChange).coerceIn(0.25f, 4f)
+                                                accPanX += panChange.x
+                                                accPanY += panChange.y
+                                                liveScale = accZoom
+                                                livePanX = accPanX
+                                                livePanY = accPanY
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        } while (event.changes.any { it.pressed })
+                                        isGesturing = false
+                                        if (accZoom != 1f || accPanX != 0f || accPanY != 0f) {
+                                            onTransformDelta(
+                                                accZoom,
+                                                accPanX / size.width.coerceAtLeast(1),
+                                                accPanY / size.height.coerceAtLeast(1),
+                                            )
+                                        }
+                                    }
+                                }.pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onDoubleTap = {
+                                            liveScale = 1f
+                                            livePanX = 0f
+                                            livePanY = 0f
+                                            onDoubleTapReset()
+                                        },
+                                        onTap = { onSelectTextLayer(null) },
+                                    )
+                                }
+                        } else if (hasPhoto) {
+                            Modifier.pointerInput(Unit) {
+                                detectTapGestures(onTap = { onSelectTextLayer(null) })
+                            }
+                        } else {
+                            Modifier.clickable(onClick = onPickPhoto)
+                        },
+                    ),
+        ) {
+            val canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+            val canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+
+            if (!hasPhoto) {
+                EmptyStudioPrompt(modifier = Modifier.fillMaxSize())
+            } else if (previewBitmap != null) {
+                Image(
+                    bitmap = previewBitmap.asImageBitmap(),
+                    contentDescription = "E-Ink preview",
+                    contentScale = ContentScale.FillBounds,
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = liveScale
+                                scaleY = liveScale
+                                translationX = livePanX
+                                translationY = livePanY
+                            },
+                )
+            }
+
+            // Interactive text layer selection overlays & drag/pinch/rotate handles
+            if (hasPhoto) {
+                textLayers.forEach { layer ->
+                    val isSelected = layer.id == selectedTextLayerId
+                    if (isSelected) {
+                        SelectedTextOverlayHandle(
+                            layer = layer,
+                            canvasWidthPx = canvasWidthPx,
+                            canvasHeightPx = canvasHeightPx,
+                            onMove = { dx, dy -> onMoveTextLayer(layer.id, dx, dy) },
+                            onScale = { factor -> onScaleTextLayer(layer.id, factor) },
+                            onRotateDelta = { deg -> onRotateTextLayer(layer.id, deg) },
+                        )
+                    } else {
+                        UnselectedTextHitTarget(
+                            layer = layer,
+                            canvasWidthPx = canvasWidthPx,
+                            canvasHeightPx = canvasHeightPx,
+                            onSelect = { onSelectTextLayer(layer.id) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyStudioPrompt(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.AddPhotoAlternate,
+            contentDescription = null,
+            tint = Color(0xFF4B5563),
+            modifier = Modifier.size(48.dp),
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Tap to pick a photo",
+            color = Color(0xFF2E2931),
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Frame with pinch & drag.\nAdd crisp text or memes.",
+            color = Color(0xFF5A5650),
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun UnselectedTextHitTarget(
+    layer: TextLayer,
+    canvasWidthPx: Float,
+    canvasHeightPx: Float,
+    onSelect: () -> Unit,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val (boxWpx, boxHpx) =
+        remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx) {
+            measureTextLayerBoundsPx(context, layer, canvasWidthPx)
+        }
+    val padXpx = with(density) { 10.dp.toPx() }
+    val padYpx = with(density) { 6.dp.toPx() }
+    val totalWpx = boxWpx + padXpx * 2f
+    val totalHpx = boxHpx + padYpx * 2f
+
+    Box(
+        modifier =
+            Modifier
+                .offset {
+                    IntOffset(
+                        x = (layer.x * canvasWidthPx - totalWpx / 2f).roundToInt(),
+                        y = (layer.y * canvasHeightPx - totalHpx / 2f).roundToInt(),
+                    )
+                }.size(
+                    width = with(density) { totalWpx.toDp() },
+                    height = with(density) { totalHpx.toDp() },
+                ).rotate(layer.rotationDeg)
+                .clickable(onClick = onSelect),
+    )
+}
+
+@Composable
+private fun SelectedTextOverlayHandle(
+    layer: TextLayer,
+    canvasWidthPx: Float,
+    canvasHeightPx: Float,
+    onMove: (dxNormalized: Float, dyNormalized: Float) -> Unit,
+    onScale: (scaleFactor: Float) -> Unit,
+    onRotateDelta: (deltaDeg: Float) -> Unit,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val (boxWpx, boxHpx) =
+        remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx) {
+            measureTextLayerBoundsPx(context, layer, canvasWidthPx)
+        }
+    val padXpx = with(density) { 10.dp.toPx() }
+    val padYpx = with(density) { 6.dp.toPx() }
+    val totalWpx = boxWpx + padXpx * 2f
+    val totalHpx = boxHpx + padYpx * 2f
+
+    Box(
+        modifier =
+            Modifier
+                .offset {
+                    IntOffset(
+                        x = (layer.x * canvasWidthPx - totalWpx / 2f).roundToInt(),
+                        y = (layer.y * canvasHeightPx - totalHpx / 2f).roundToInt(),
+                    )
+                }.size(
+                    width = with(density) { totalWpx.toDp() },
+                    height = with(density) { totalHpx.toDp() },
+                ).rotate(layer.rotationDeg)
+                .pointerInput(layer.id) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        if (pan.x != 0f || pan.y != 0f) {
+                            onMove(pan.x / canvasWidthPx, pan.y / canvasHeightPx)
+                        }
+                        if (zoom != 1f) {
+                            onScale(zoom)
+                        }
+                    }
+                },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .border(1.5.dp, SelectionAmber, RoundedCornerShape(8.dp))
+                    .background(
+                        if (layer.style == TextBoxStyle.PILL) {
+                            Color.Black.copy(alpha = 0.16f)
+                        } else {
+                            Color.Transparent
+                        },
+                        RoundedCornerShape(8.dp),
+                    ),
+        )
+
+        // Top-right rotate handle (drag left/right to rotate freely; snaps near 0°)
+        Box(
+            modifier =
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 12.dp, y = (-12).dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(SelectionAmber)
+                    .border(1.5.dp, Color(0xFF0E1013), CircleShape)
+                    .pointerInput(layer.id) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            onRotateDelta(dragAmount.x * 0.65f)
+                        }
+                    },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.RotateRight,
+                contentDescription = "Rotate text",
+                tint = Color(0xFF14110B),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Measures the exact visual width and height (in canvas px) of [layer] using the exact same
+ * `StaticLayout` parameters as `EInkPreviewRenderer.drawTextLayer`, so the orange selection
+ * outline matches the rendered text 1:1.
+ */
+private fun measureTextLayerBoundsPx(
+    context: android.content.Context,
+    layer: TextLayer,
+    canvasWidthPx: Float,
+): Pair<Float, Float> {
+    val text = layer.text.ifEmpty { "TEXT" }
+    val scaleFactor = canvasWidthPx / EInkPalette.DEFAULT_WIDTH.toFloat()
+    val textSizePx = layer.sizeSp * 2.1f * scaleFactor
+    val maxTextWidth = (canvasWidthPx * 0.9f).toInt().coerceAtLeast(32)
+    val typeface = EInkFonts.androidTypeface(context, layer.font)
+
+    val textPaint =
+        TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.typeface = typeface
+            this.textSize = textSizePx
+        }
+    val layout =
+        StaticLayout.Builder
+            .obtain(text, 0, text.length, textPaint, maxTextWidth)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .build()
+
+    val maxLineWidth = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
+    val extraPadX =
+        when (layer.style) {
+            TextBoxStyle.PILL -> textSizePx * 0.7f
+            TextBoxStyle.OUTLINE -> textSizePx * 0.16f
+            TextBoxStyle.PLAIN -> 0f
+        }
+    val extraPadY =
+        when (layer.style) {
+            TextBoxStyle.PILL -> textSizePx * 0.4f
+            TextBoxStyle.OUTLINE -> textSizePx * 0.12f
+            TextBoxStyle.PLAIN -> 0f
+        }
+    return (maxLineWidth + extraPadX).coerceAtLeast(24f) to (layout.height + extraPadY).coerceAtLeast(24f)
+}

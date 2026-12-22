@@ -1,0 +1,253 @@
+package com.tinta.feature.studio
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.graphics.toColorInt
+import com.tinta.core.eink.EInkPalette
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+import android.graphics.Color as AndroidColor
+
+internal val EINK_SWATCH_HEXES =
+    listOf(
+        "#000000", // Black
+        "#FFFFFF", // White
+        "#FFFF00", // Yellow
+        "#FF0000", // Red
+        "#00FF00", // Green
+        "#0000FF", // Blue
+    )
+
+/**
+ * Color picker offering the 6 direct E-Ink pigment swatches plus a full color wheel that
+ * previews the nearest physical E-Ink pigment the display will actually print.
+ */
+@Composable
+fun ColorPickerDialog(
+    initialHex: String,
+    onDismiss: () -> Unit,
+    onColorSelected: (String) -> Unit,
+) {
+    val initialHsv =
+        remember(initialHex) {
+            val hsv = FloatArray(3)
+            val parsed = runCatching { initialHex.toColorInt() }.getOrDefault(AndroidColor.WHITE)
+            AndroidColor.colorToHSV(parsed, hsv)
+            hsv
+        }
+    var hue by remember { mutableFloatStateOf(initialHsv[0]) }
+    var sat by remember { mutableFloatStateOf(initialHsv[1]) }
+    var value by remember { mutableFloatStateOf(initialHsv[2].coerceAtLeast(0.2f)) }
+
+    val pickedHex =
+        remember(hue, sat, value) {
+            val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
+            "#%06X".format(argb and 0xFFFFFF)
+        }
+    val nearestPigmentArgb =
+        remember(pickedHex) {
+            EInkPalette.mapHexToNearestPigment(pickedHex, simulatePhysical = true)
+        }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF171A1F),
+        title = {
+            Text(
+                text = "Text color",
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                // 6 direct physical E-Ink pigment swatches
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    EINK_SWATCH_HEXES.forEach { hex ->
+                        val preview = Color(EInkPalette.mapHexToNearestPigment(hex, simulatePhysical = true))
+                        val isSelected = pickedHex.equals(hex, ignoreCase = true)
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(preview)
+                                    .border(
+                                        width = if (isSelected) 3.dp else 1.dp,
+                                        color =
+                                            if (isSelected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                Color(0xFF4B5563)
+                                            },
+                                        shape = CircleShape,
+                                    ).clickable {
+                                        val hsv = FloatArray(3)
+                                        AndroidColor.colorToHSV(hex.toColorInt(), hsv)
+                                        hue = hsv[0]
+                                        sat = hsv[1]
+                                        value = hsv[2]
+                                    },
+                        )
+                    }
+                }
+
+                // Full color wheel
+                ColorWheel(
+                    hue = hue,
+                    saturation = sat,
+                    onChange = { nextHue, nextSat ->
+                        hue = nextHue
+                        sat = nextSat
+                        value = 1f
+                    },
+                    modifier = Modifier.size(180.dp),
+                )
+
+                // Live nearest-pigment preview
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0E1013))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "On E-Ink screen",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(nearestPigmentArgb))
+                                    .border(1.dp, Color(0xFF4B5563), CircleShape),
+                        )
+                        Text(
+                            text = pickedHex,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onColorSelected(pickedHex) }) {
+                Text("Use color", fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun ColorWheel(
+    hue: Float,
+    saturation: Float,
+    onChange: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier =
+            modifier.pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val radius = minOf(size.width, size.height) / 2f
+                    val dx = offset.x - center.x
+                    val dy = offset.y - center.y
+                    val dist = hypot(dx, dy).coerceAtMost(radius)
+                    val angle = ((atan2(dy, dx) * 180.0 / PI) + 360.0) % 360.0
+                    onChange(angle.toFloat(), (dist / radius).coerceIn(0f, 1f))
+                }
+            },
+    ) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val radius = minOf(size.width, size.height) / 2f
+        val hueColors =
+            List(13) { idx ->
+                Color(AndroidColor.HSVToColor(floatArrayOf(idx * 30f % 360f, 1f, 1f)))
+            }
+        drawCircle(
+            brush = Brush.sweepGradient(colors = hueColors, center = center),
+            radius = radius,
+            center = center,
+        )
+        drawCircle(
+            brush =
+                Brush.radialGradient(
+                    colors = listOf(Color.White, Color.Transparent),
+                    center = center,
+                    radius = radius,
+                ),
+            radius = radius,
+            center = center,
+        )
+        // Selection indicator
+        val rad = Math.toRadians(hue.toDouble())
+        val indicator =
+            Offset(
+                x = center.x + (cos(rad) * radius * saturation).toFloat(),
+                y = center.y + (sin(rad) * radius * saturation).toFloat(),
+            )
+        drawCircle(color = Color.Black, radius = 9.dp.toPx(), center = indicator, style = Stroke(width = 3.dp.toPx()))
+        drawCircle(color = Color.White, radius = 8.dp.toPx(), center = indicator, style = Stroke(width = 1.5.dp.toPx()))
+    }
+}

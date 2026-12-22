@@ -1,0 +1,53 @@
+# Project Notes (`notes.md`)
+
+Working notes for the **MemoInk / `Inkcard-A0-6`** Bluetooth E-Ink display project.
+
+## Device & Protocol Notes
+- **Two displays** configured in gitignored `.env` (`INKCARD_MAC_1`, `INKCARD_MAC_2`), both advertising as `Inkcard-A0-6`.
+- **Live GATT services:** Both units expose Nordic UART (`6e400001-...`) and MCUboot/SMP (`8d53dc1d-...`), MTU `487`. See [gatt_device_1.md](gatt_device_1.md) and [gatt_device_2.md](gatt_device_2.md).
+- **Advertisement name can be changed:**
+  - Supported in `app-service.js` (~offset `1080050`), **1–11 UTF-8 bytes**.
+  - `xiao` / NUS (`6e400001`) command: `AC 30 CA 0B <11 bytes padded with 0x20>` written (with response) to `6e400002`, expecting notify ACK `AC 30 CA 00` on `6e400003`.
+  - Legacy non-`xiao` command: `AC 07 <len> <name bytes> CA` (`writeNoResponse`), expecting `91 07 00 19`.
+  - **Caveat:** If continuing to use the official MemoInk app, keep `Inkcard`, `IOT`, `XIAO`, or `MEMOINK` in the name so scan filters still match it (e.g., `Inkcard-1`, `Inkcard-2`).
+  - *Status:* Documented from decompiled JS; not yet tested on live hardware.
+- **Model number & display specs in BLE advertisement (`0x0F7E`):**
+  - **No explicit model number field** is parsed by the app; the only identifier is the advertised name `Inkcard-A0-6` (`A0-6` does not appear in `app-service.js`; `inkcard-a3` is referenced for the `xiao` protocol path).
+  - **Pixel resolution & color count** are present in the live `0x0F7E` packet: `screenType = 0x01`, `colorType = 0x04` (6 colors), `[10..11] = 0x0228` (`552` BE), `[12..13] = 0x0300` (`768` BE), `[14]` = battery % candidate (`0x60` / `96` on unit 1, `0x4B` / `75` on unit 2).
+- **Capability query command (`xiao` / NUS `6e400001`):**
+  - Write to `6e400002`: `AC 20 CA 04 00 00 00 00` (8 bytes).
+  - Notify response on `6e400003` (`AC 20 CA ...`, ≥ 14 bytes): `[4]` `screenType`, `[5]` `colorType`, `[6..7]` `width` (BE), `[8..9]` `height` (BE), `[10..11]` `packetContentBytes` (BE), `[12]` `battery` (`& 0x7F`) + `isBusy` (`& 0x80`), `[13]` `isFastSendMode` (`== 1`).
+  - *Status:* **Live-verified on both displays** via [`scripts/query_capabilities.py`](../scripts/query_capabilities.py) (`AC 20 CA 10 ...`, 20 bytes total):
+    - **Resolution:** `552 × 768` px (matches advertisement bytes `[10..13]`)
+    - **Color Type:** `4` (6 colors)
+    - **Screen Type:** `1` (single screen)
+    - **Packet Content Bytes:** `414` (`0x019E`; note `552 × 768 / 2 = 211,968 = 512 × 414` exact!)
+    - **Battery:** `96%` (`INKCARD_MAC_1`, `0x60`) / `75%` (`INKCARD_MAC_2`, `0x4B`) — confirms advertisement byte `[14]` is battery %
+    - **Busy:** `False`
+    - **Fast Send Mode:** `True` (`0x01`)
+    - **Trailing bytes `[14..19]` (not parsed by `app-service.js`, live-verified on `INKCARD_MAC_1`):**
+      - `[14..15]` (`uint16` BE): **Stored image count** — dropped from `00 04` (`4`) to `00 00` (`0`) immediately after `AC 21 CA`
+      - `[16..17]` (`uint16` BE): **Max image count** — `00 06` (`6`), matching the app's `getXiaoCarouselMaxImages` cap
+      - `[18..19]` (`uint16` BE): `00 00` (unconfirmed; likely current carousel interval, current index, or reserved)
+      - *Note:* The same `00 04 00 06` pattern appears in the live `0x0F7E` advertisement payload (`[16..19]`), so stored/max image counts may be advertised passively as well.
+- **Carousel / image management (`xiao` / NUS `6e400001`):**
+  - `AC 20 CA 04 00 <mode> <idx_hi> <idx_lo>` selects `mode` (`0` single, `2` carousel) and `imageIndex`, and returns the same 20-byte capability payload regardless of `mode`/`idx` (even `idx=6` and `idx=7` past the cap of `6` are not rejected at this step).
+  - `AC 2F CA` → `AC 2F CA 00` confirms transfer readiness (`01` = busy).
+  - `AC 21 CA` (**bulk clear**): live-verified on `INKCARD_MAC_1` → returns `AC 21 CA 00`, drops stored image count `[14..15]` from `4` to `0`, and **does not** wipe or change the image currently displayed on the E-Ink screen.
+  - **Append behavior:** Uploading images even in `mode=0, idx=0` **appends** to stored images (`0/6 → 1/6 → 2/6`) instead of overwriting slot `0`. Always run `AC 21 CA` first to replace a carousel cleanly.
+  - `AC 22 CA 02 <sec_hi> <sec_lo>` (**carousel interval**): live-verified on `INKCARD_MAC_1`:
+    - `10s` (`00 0A`) → **`AC 22 CA 01`** (rejected)
+    - `30s` (`00 1E`) → **`AC 22 CA 00`** (accepted — firmware allows far below the app's `180s` floor; exact cutoff between `11..30s` not yet probed)
+    - Does **not** appear in `AC 20 CA` trailing bytes `[18..19]` (still `00 00`).
+    - **Observed timing & looping:** Display takes **~20s** to perform each E-Ink refresh, then waits the configured interval (`30s`) **after** the refresh completes (~50s total per slide). Cycles endlessly in upload order (`Black → White → Yellow → Red → Green → Blue → Black → ...`).
+  - **Uploading past `6/6`:** Uploading in `mode=0` when already at `stored=6/6` still succeeds (`91 02 00 19`) and `stored` stays capped at `6/6`.
+  - **CLI tool:** [`scripts/carousel.py`](../scripts/carousel.py) (`clear`, `set-interval`, `upload`).
+- **Image encoding, calibration & HTML rendering:**
+  - Full protocol & measured E-Ink palette documented in [image_protocol.md](image_protocol.md).
+  - Use [`scripts/upload_image.py`](../scripts/upload_image.py) (`write-with-response`, `delay=0 ms`, ~18 s for `512 × 418B` packets → auto-refresh + `91 02 00 19`).
+  - Default `--palette srgb` (no dithering) for crisp flat UI/text; `--photo` preset (`brightness=1.20`, `contrast=1.08`, `saturation=1.18`, `--palette calibrated`, Floyd-Steinberg) for vibrant indoor photos.
+  - Official app algorithm (`cC` adaptive optimizer + Atkinson / `0.85`-damped serpentine FS) ported in [`scripts/upload_image_app_algo.py`](../scripts/upload_image_app_algo.py); more muted indoors, potentially better highlight separation in direct sunlight.
+  - Headless Google Chrome renders `552×768` portrait / `768×552` landscape HTML templates directly to PNG (see [`sample_image/kanji_card.html`](../sample_image/kanji_card.html) and [`sample_image/kanji_card_landscape.html`](../sample_image/kanji_card_landscape.html)). Keep content inset from the rounded bezel corners and use white outer backgrounds for borderless framing.
+- **Charging & buzzer / mute findings:**
+  - **No charging flag in `AC 20 CA`:** Verified while both displays charged to `100%` (`INKCARD_MAC_1`: `96% → 100%`, `INKCARD_MAC_2`: `74% → 94% → 100%`) — byte `[12]` bit 7 (`isBusy`) and trailing bytes `[18..19]` (`00 00`) never changed.
+  - **No mute/beep command:** Zero audio/buzzer/mute commands exist in `app-service.js` or the enumerated `AC xx CA` command set (`AC 03/04/05/09/20/21/22/2F/30/FF CA`). Muting the button beep would require an undocumented firmware command or a hardware mod.
