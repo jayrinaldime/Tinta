@@ -106,6 +106,53 @@ data class CropTransform(
 )
 
 /**
+ * Per-project logical canvas orientation.
+ *
+ * Physical `inkcard-A0-6` panels are always `552 × 768` portrait buffers; landscape projects
+ * edit in `768 × 552` logical space and rotate automatically during upload packing.
+ */
+@Serializable
+enum class ProjectOrientation(
+    val label: String,
+    val shortLabel: String,
+) {
+    PORTRAIT("Portrait", "Portrait"),
+    LANDSCAPE_CW("Landscape ↻", "Landscape"),
+    LANDSCAPE_CCW("Landscape ↺", "Landscape"),
+    ;
+
+    val isLandscape: Boolean
+        get() = this != PORTRAIT
+
+    fun logicalWidth(
+        physicalWidth: Int,
+        physicalHeight: Int,
+    ): Int = if (isLandscape) physicalHeight else physicalWidth
+
+    fun logicalHeight(
+        physicalWidth: Int,
+        physicalHeight: Int,
+    ): Int = if (isLandscape) physicalWidth else physicalHeight
+
+    fun logicalWidth(spec: TargetDeviceSpec): Int = logicalWidth(spec.width, spec.height)
+
+    fun logicalHeight(spec: TargetDeviceSpec): Int = logicalHeight(spec.width, spec.height)
+
+    fun aspectRatio(spec: TargetDeviceSpec = TargetDeviceSpec()): Float =
+        logicalWidth(spec).toFloat() / logicalHeight(spec).coerceAtLeast(1).toFloat()
+
+    /**
+     * Cycles between `LANDSCAPE_CW` and `LANDSCAPE_CCW` when in landscape mode.
+     */
+    fun flippedLandscape(): ProjectOrientation =
+        when (this) {
+            PORTRAIT -> PORTRAIT
+            LANDSCAPE_CW -> LANDSCAPE_CCW
+            LANDSCAPE_CCW -> LANDSCAPE_CW
+        }
+}
+
+/**
  * Stored in `project.json`.
  */
 @Serializable
@@ -114,6 +161,7 @@ data class ProjectMetadata(
     val id: String = newEntityId(),
     val name: String,
     val targetDevice: TargetDeviceSpec = TargetDeviceSpec(),
+    val orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     val createdAtEpochMs: Long,
     val updatedAtEpochMs: Long,
 )

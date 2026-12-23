@@ -18,10 +18,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
+import androidx.compose.material.icons.automirrored.rounded.RotateLeft
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.GradientDirection
 import com.tinta.core.model.ProcessingPreset
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextFont
 
@@ -82,6 +86,8 @@ fun StudioScreen(
     onSaturationChange: (Float) -> Unit,
     onAddTextLayer: () -> Unit,
     onSelectTextLayer: (String?) -> Unit,
+    onToggleOrientation: () -> Unit = {},
+    onFlipLandscapeDirection: () -> Unit = {},
     onDoneEditingText: () -> Unit = { onSelectTextLayer(null) },
     onTextChange: (id: String, text: String) -> Unit,
     onMoveTextLayer: (id: String, dx: Float, dy: Float) -> Unit,
@@ -133,6 +139,7 @@ fun StudioScreen(
                 textOverlayBitmap = textOverlayBitmap,
                 hasSlide = hasSlide,
                 usesPhotoBackground = slide?.usesPhotoBackground ?: true,
+                orientation = uiState.orientation,
                 textLayers = slide?.textLayers.orEmpty(),
                 selectedTextLayerId = uiState.selectedTextLayerId,
                 onPickPhoto = onPickPhoto,
@@ -145,7 +152,12 @@ fun StudioScreen(
                 onMoveTextLayer = onMoveTextLayer,
                 onScaleTextLayer = onScaleTextLayer,
                 onRotateTextLayer = onRotateTextLayer,
-                modifier = Modifier.height(if (isFocusedMode) 370.dp else 400.dp),
+                modifier =
+                    if (uiState.orientation.isLandscape) {
+                        Modifier.fillMaxWidth()
+                    } else {
+                        Modifier.height(if (isFocusedMode) 370.dp else 400.dp)
+                    },
             )
         }
 
@@ -238,6 +250,28 @@ fun StudioScreen(
                             contentDescription = "Add text",
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
+                    }
+                    IconButton(onClick = onToggleOrientation) {
+                        Icon(
+                            imageVector = Icons.Rounded.ScreenRotation,
+                            contentDescription =
+                                if (uiState.orientation.isLandscape) "Switch to portrait" else "Switch to landscape",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    if (uiState.orientation.isLandscape) {
+                        IconButton(onClick = onFlipLandscapeDirection) {
+                            Icon(
+                                imageVector =
+                                    if (uiState.orientation == ProjectOrientation.LANDSCAPE_CW) {
+                                        Icons.AutoMirrored.Rounded.RotateRight
+                                    } else {
+                                        Icons.AutoMirrored.Rounded.RotateLeft
+                                    },
+                                contentDescription = "Flip landscape direction",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
                     IconButton(onClick = onToggleCompareOriginal, enabled = hasSlide) {
                         Icon(

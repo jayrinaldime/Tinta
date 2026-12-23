@@ -57,6 +57,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -175,7 +176,6 @@ fun DisplaysBottomSheet(
 
                 // Saved displays switcher (show delete icon on every row)
                 if (uiState.savedDisplays.isNotEmpty()) {
-                    val nicknameCounts = uiState.savedDisplays.groupingBy { it.nickname }.eachCount()
                     item(key = "saved_header") {
                         Text(
                             text = "Saved displays",
@@ -185,13 +185,8 @@ fun DisplaysBottomSheet(
                     }
                     items(uiState.savedDisplays, key = { "saved_${it.id}" }) { saved ->
                         val isActive = saved.id == uiState.activeDisplay?.id
-                        val shortAddr = saved.bleAddress?.takeLast(5)
-                        val titleText =
-                            if ((nicknameCounts[saved.nickname] ?: 0) > 1 && shortAddr != null) {
-                                "${saved.nickname} · $shortAddr"
-                            } else {
-                                saved.nickname
-                            }
+                        val identity = saved.displayIdentity()
+                        val titleText = identity.primaryTitle
                         val dismissState = rememberSwipeToDismissBoxState()
                         LaunchedEffect(dismissState.currentValue) {
                             if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
@@ -217,7 +212,7 @@ fun DisplaysBottomSheet(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Delete,
-                                        contentDescription = "Remove ${saved.nickname}",
+                                        contentDescription = "Remove $titleText",
                                         tint = MaterialTheme.colorScheme.onError,
                                     )
                                 }
@@ -247,17 +242,30 @@ fun DisplaysBottomSheet(
                                         text = titleText,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (identity.hasCustomLabel && identity.secondarySubtitle.isNotEmpty()) {
+                                        Text(
+                                            text = identity.secondarySubtitle,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     Text(
                                         text =
                                             if (saved.bleAddress.isNullOrBlank()) {
-                                                "Offline profile · ${saved.spec.width} × ${saved.spec.height}"
+                                                identity.secondarySubtitle
                                             } else {
                                                 "${saved.spec.width} × ${saved.spec.height} · " +
                                                     "${saved.spec.colorCount}-Color"
                                             },
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 if (isActive) {
@@ -312,8 +320,10 @@ fun DisplaysBottomSheet(
     }
 
     renameTarget?.let { target ->
+        val identity = target.displayIdentity()
         RenameDisplayDialog(
-            initialName = target.nickname,
+            initialName = if (identity.hasCustomLabel) identity.primaryTitle else "",
+            macAddressHint = target.bleAddress,
             onDismiss = { renameTarget = null },
             onConfirm = { newName ->
                 renameTarget = null
@@ -323,10 +333,11 @@ fun DisplaysBottomSheet(
     }
 
     deleteTarget?.let { target ->
+        val label = target.displayIdentity().primaryTitle
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Remove display?") },
-            text = { Text("Remove \"${target.nickname}\" from your saved displays?") },
+            text = { Text("Remove \"$label\" from your saved displays?") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -354,6 +365,7 @@ fun DisplaysBottomSheet(
 @Composable
 private fun RenameDisplayDialog(
     initialName: String,
+    macAddressHint: String?,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -362,28 +374,44 @@ private fun RenameDisplayDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Rename Display") },
+        title = { Text("Display Label") },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = { Text("Display name") },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Custom label (optional)") },
+                    placeholder = { Text(macAddressHint ?: "Meeting Room") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!macAddressHint.isNullOrBlank()) {
+                    Text(
+                        text = "Leave blank to show $macAddressHint",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         },
         confirmButton = {
             Button(
                 onClick = { onConfirm(trimmed) },
-                enabled = trimmed.isNotEmpty(),
             ) {
-                Text("Save")
+                Text(if (trimmed.isEmpty() && !macAddressHint.isNullOrBlank()) "Use MAC" else "Save")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
+            Row {
+                if (text.isNotEmpty() && !macAddressHint.isNullOrBlank()) {
+                    TextButton(onClick = { onConfirm("") }) {
+                        Text("Clear")
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
             }
         },
     )
@@ -410,15 +438,17 @@ private fun ActiveDisplayHeroCard(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MiniatureEInkIcon(modifier = Modifier.size(width = 30.dp, height = 40.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
+                    val identity = display.displayIdentity()
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -442,24 +472,42 @@ private fun ActiveDisplayHeroCard(
                                     ),
                         )
                         Text(
-                            text = display.nickname,
+                            text = identity.primaryTitle,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         Icon(
                             imageVector = Icons.Rounded.Edit,
-                            contentDescription = "Rename display",
+                            contentDescription = "Edit display label",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(14.dp),
                         )
                     }
+                    if (identity.hasCustomLabel && identity.secondarySubtitle.isNotEmpty()) {
+                        Text(
+                            text = identity.secondarySubtitle,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Text(
                         text =
-                            "${display.spec.width} × ${display.spec.height} · " +
-                                "${display.spec.colorCount}-Color",
+                            if (display.bleAddress.isNullOrBlank()) {
+                                identity.secondarySubtitle
+                            } else {
+                                "${display.spec.width} × ${display.spec.height} · " +
+                                    "${display.spec.colorCount}-Color"
+                            },
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

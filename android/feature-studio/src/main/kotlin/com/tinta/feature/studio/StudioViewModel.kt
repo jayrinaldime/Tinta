@@ -10,6 +10,7 @@ import com.tinta.core.model.ImageAdjustments
 import com.tinta.core.model.MAX_GRADIENT_STOPS
 import com.tinta.core.model.MIN_GRADIENT_STOPS
 import com.tinta.core.model.ProcessingPreset
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.SlideItem
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextFont
@@ -46,6 +47,7 @@ enum class NewCanvasOutcome {
 data class StudioUiState(
     val activeProjectId: String? = null,
     val slide: SlideItem? = null,
+    val orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     val selectedTextLayerId: String? = null,
     val isEditingBackground: Boolean = false,
     val showNewCanvasConfirmDialog: Boolean = false,
@@ -84,11 +86,13 @@ class StudioViewModel(
     fun loadSlide(
         projectId: String?,
         slide: SlideItem,
+        orientation: ProjectOrientation = _uiState.value.orientation,
     ) {
         _uiState.value =
             StudioUiState(
                 activeProjectId = projectId,
                 slide = slide,
+                orientation = orientation,
                 selectedTextLayerId = null,
                 isEditingBackground = false,
                 showNewCanvasConfirmDialog = false,
@@ -99,8 +103,44 @@ class StudioViewModel(
     /**
      * Switches the active project context without discarding the current slide.
      */
-    fun setActiveProjectId(projectId: String?) {
-        _uiState.update { it.copy(activeProjectId = projectId) }
+    fun setActiveProjectId(
+        projectId: String?,
+        orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
+    ) {
+        _uiState.update { it.copy(activeProjectId = projectId, orientation = orientation) }
+    }
+
+    /**
+     * Sets the active project's logical [orientation] and persists `project.json` when inside
+     * a saved project.
+     */
+    fun setOrientation(orientation: ProjectOrientation) {
+        _uiState.update { it.copy(orientation = orientation) }
+        val projectId = _uiState.value.activeProjectId ?: return
+        projectRepository?.updateOrientation(projectId, orientation)
+    }
+
+    /**
+     * Toggles between Portrait (`552 × 768`) and Landscape (`768 × 552`, defaulting to CW).
+     */
+    fun toggleOrientation() {
+        val current = _uiState.value.orientation
+        val next =
+            if (current.isLandscape) {
+                ProjectOrientation.PORTRAIT
+            } else {
+                ProjectOrientation.LANDSCAPE_CW
+            }
+        setOrientation(next)
+    }
+
+    /**
+     * Flips between `LANDSCAPE_CW` (90° CW) and `LANDSCAPE_CCW` (90° CCW) when in landscape mode.
+     */
+    fun flipLandscapeDirection() {
+        val current = _uiState.value.orientation
+        if (!current.isLandscape) return
+        setOrientation(current.flippedLandscape())
     }
 
     /**

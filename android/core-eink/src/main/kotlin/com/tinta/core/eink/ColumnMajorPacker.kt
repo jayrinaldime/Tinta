@@ -1,5 +1,7 @@
 package com.tinta.core.eink
 
+import com.tinta.core.model.ProjectOrientation
+
 /**
  * Packs row-major 6-color palette indices into column-major 4 bpp hardware bytes.
  *
@@ -12,6 +14,70 @@ package com.tinta.core.eink
  */
 object ColumnMajorPacker {
     const val EXPECTED_552X768_BYTES: Int = 211_968
+
+    /**
+     * Rotates row-major logical palette [indices] into the physical portrait buffer layout
+     * required by the hardware panel (`552 × 768`).
+     */
+    fun rotateForPhysicalBuffer(
+        indices: IntArray,
+        physicalWidth: Int = EInkPalette.DEFAULT_WIDTH,
+        physicalHeight: Int = EInkPalette.DEFAULT_HEIGHT,
+        orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
+    ): IntArray {
+        val logicalWidth = orientation.logicalWidth(physicalWidth, physicalHeight)
+        val logicalHeight = orientation.logicalHeight(physicalWidth, physicalHeight)
+        val expectedPixels = logicalWidth * logicalHeight
+        require(indices.size >= expectedPixels) {
+            "Expected at least $expectedPixels indices for ${logicalWidth}x$logicalHeight, got ${indices.size}"
+        }
+        if (orientation == ProjectOrientation.PORTRAIT) {
+            return if (indices.size == expectedPixels) indices else indices.copyOf(expectedPixels)
+        }
+
+        val out = IntArray(expectedPixels)
+        when (orientation) {
+            ProjectOrientation.LANDSCAPE_CW -> {
+                // 90° clockwise: (x, y) in logical (768x552) -> (logicalH - 1 - y, x) in physical (552x768)
+                for (y in 0 until logicalHeight) {
+                    val srcRow = y * logicalWidth
+                    val dstX = logicalHeight - 1 - y
+                    for (x in 0 until logicalWidth) {
+                        out[x * physicalWidth + dstX] = indices[srcRow + x]
+                    }
+                }
+            }
+
+            ProjectOrientation.LANDSCAPE_CCW -> {
+                // 90° counter-clockwise (270° CW): (x, y) in logical (768x552) -> (y, logicalW - 1 - x) in physical
+                for (y in 0 until logicalHeight) {
+                    val srcRow = y * logicalWidth
+                    val dstX = y
+                    for (x in 0 until logicalWidth) {
+                        val dstY = logicalWidth - 1 - x
+                        out[dstY * physicalWidth + dstX] = indices[srcRow + x]
+                    }
+                }
+            }
+
+            ProjectOrientation.PORTRAIT -> Unit
+        }
+        return out
+    }
+
+    /**
+     * Rotates logical [indices] according to [orientation] and packs them into the physical
+     * column-major 4 bpp hardware byte array (`211,968` bytes for `552 × 768`).
+     */
+    fun pack4bppWithOrientation(
+        indices: IntArray,
+        physicalWidth: Int = EInkPalette.DEFAULT_WIDTH,
+        physicalHeight: Int = EInkPalette.DEFAULT_HEIGHT,
+        orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
+    ): ByteArray {
+        val physicalIndices = rotateForPhysicalBuffer(indices, physicalWidth, physicalHeight, orientation)
+        return pack4bpp(physicalIndices, physicalWidth, physicalHeight)
+    }
 
     fun pack4bpp(
         indices: IntArray,

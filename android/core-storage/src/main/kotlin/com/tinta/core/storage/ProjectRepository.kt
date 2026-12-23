@@ -1,6 +1,7 @@
 package com.tinta.core.storage
 
 import com.tinta.core.model.ProjectMetadata
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.SlideItem
 import com.tinta.core.model.SlideshowConfig
 import com.tinta.core.model.TargetDeviceSpec
@@ -208,6 +209,25 @@ class ProjectRepository(
             updated
         }
     }
+
+    /**
+     * Updates the project's logical [orientation], writing **only** `project.json`.
+     */
+    fun updateOrientation(
+        projectId: String,
+        orientation: ProjectOrientation,
+    ): ProjectMetadata =
+        synchronized(lock) {
+            val dir = requireExistingProjectDir(projectId)
+            val metadata = requireMetadata(dir)
+            val updated =
+                metadata.copy(
+                    orientation = orientation,
+                    updatedAtEpochMs = clock(),
+                )
+            writeMetadata(dir, updated)
+            updated
+        }
 
     /**
      * Clones project [projectId] into a fresh project UUID with fresh slide UUIDs, fresh text layer

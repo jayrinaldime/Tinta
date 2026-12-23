@@ -29,9 +29,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,7 +59,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinta.core.storage.ProjectSummary
 import com.tinta.feature.slideshow.SwitchIntervalPresets
-import tinta.jayrinaldi.me.ui.theme.ThemeMode
 
 /**
  * Saved Projects drawer triggered from the top-left `Tinta ▾` / `<Project Name> ▾` selector.
@@ -79,8 +75,6 @@ fun SavedProjectsSheet(
     projectThumbStrips: Map<String, List<Bitmap>>,
     activeProjectId: String?,
     hasUnsavedUnnamedDraft: Boolean,
-    themeMode: ThemeMode,
-    onSelectThemeMode: (ThemeMode) -> Unit,
     onDismiss: () -> Unit,
     onCreateNewProject: (name: String) -> Unit,
     onSaveUnnamedDraft: (name: String) -> Unit,
@@ -214,41 +208,6 @@ fun SavedProjectsSheet(
                 }
                 Spacer(modifier = Modifier.height(16.dp))
             }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = "Appearance",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ThemeMode.entries.forEach { mode ->
-                    val selected = themeMode == mode
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectThemeMode(mode) },
-                        label = {
-                            Text(
-                                text = mode.label,
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        },
-                        colors =
-                            FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            ),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 
@@ -362,7 +321,10 @@ private fun SwipeableProjectRow(
         },
     ) {
         val spec = summary.metadata.targetDevice
-        val deviceBadge = "${spec.width} × ${spec.height} · ${spec.colorCount}-Color"
+        val orientation = summary.metadata.orientation
+        val logicalW = spec.logicalWidth(orientation)
+        val logicalH = spec.logicalHeight(orientation)
+        val deviceBadge = "$logicalW × $logicalH · ${orientation.shortLabel}"
         val intervalLabel = SwitchIntervalPresets.formatDurationShort(summary.switchIntervalSec)
         val photoLabel = if (summary.slideCount == 1) "1 photo" else "${summary.slideCount} photos"
 
@@ -436,8 +398,10 @@ private fun SwipeableProjectRow(
                                 contentScale = ContentScale.Crop,
                                 modifier =
                                     Modifier
-                                        .size(width = 40.dp, height = 56.dp)
-                                        .clip(RoundedCornerShape(6.dp)),
+                                        .size(
+                                            width = if (orientation.isLandscape) 56.dp else 40.dp,
+                                            height = if (orientation.isLandscape) 40.dp else 56.dp,
+                                        ).clip(RoundedCornerShape(6.dp)),
                             )
                         }
                     }

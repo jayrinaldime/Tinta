@@ -3,6 +3,7 @@ package com.tinta.feature.studio
 import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.GradientDirection
 import com.tinta.core.model.ProcessingPreset
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextFont
 import com.tinta.core.storage.DraftManager
@@ -338,5 +339,27 @@ class StudioViewModelTest {
                     .textLayers
                     .isEmpty(),
             )
+        }
+
+    @Test
+    fun togglingProjectOrientationPersistsToProjectJson() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val project = repo.createProject("Lobby Sign")
+            val vm = StudioViewModel(repo, drafts)
+            vm.setActiveProjectId(project.id, orientation = project.orientation)
+            assertEquals(ProjectOrientation.PORTRAIT, vm.uiState.value.orientation)
+
+            vm.toggleOrientation()
+            assertEquals(ProjectOrientation.LANDSCAPE_CW, vm.uiState.value.orientation)
+            assertEquals(ProjectOrientation.LANDSCAPE_CW, repo.loadProject(project.id)?.metadata?.orientation)
+
+            vm.flipLandscapeDirection()
+            assertEquals(ProjectOrientation.LANDSCAPE_CCW, vm.uiState.value.orientation)
+            assertEquals(ProjectOrientation.LANDSCAPE_CCW, repo.loadProject(project.id)?.metadata?.orientation)
+
+            vm.toggleOrientation()
+            assertEquals(ProjectOrientation.PORTRAIT, vm.uiState.value.orientation)
+            assertEquals(ProjectOrientation.PORTRAIT, repo.loadProject(project.id)?.metadata?.orientation)
         }
 }

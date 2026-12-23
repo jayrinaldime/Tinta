@@ -241,4 +241,84 @@ class ModelValidationTest {
         assertEquals("#0000FF", decoded.textLayers.first().pillColorHex)
         assertEquals("#FFFF00", decoded.textLayers.first().outlineColorHex)
     }
+
+    @Test
+    fun projectOrientationLogicalDimensionsAndLegacyDeserialization() {
+        val spec = TargetDeviceSpec(width = 552, height = 768)
+        assertEquals(552, spec.logicalWidth(ProjectOrientation.PORTRAIT))
+        assertEquals(768, spec.logicalHeight(ProjectOrientation.PORTRAIT))
+        assertEquals(768, spec.logicalWidth(ProjectOrientation.LANDSCAPE_CW))
+        assertEquals(552, spec.logicalHeight(ProjectOrientation.LANDSCAPE_CW))
+        assertEquals(768, spec.logicalWidth(ProjectOrientation.LANDSCAPE_CCW))
+        assertEquals(552, spec.logicalHeight(ProjectOrientation.LANDSCAPE_CCW))
+        assertEquals(ProjectOrientation.LANDSCAPE_CCW, ProjectOrientation.LANDSCAPE_CW.flippedLandscape())
+        assertEquals(ProjectOrientation.LANDSCAPE_CW, ProjectOrientation.LANDSCAPE_CCW.flippedLandscape())
+
+        val legacyProjectJson =
+            """
+            {
+              "schemaVersion": 1,
+              "id": "33333333-3333-4333-8333-333333333333",
+              "name": "Legacy Portrait",
+              "createdAtEpochMs": 1000,
+              "updatedAtEpochMs": 2000
+            }
+            """.trimIndent()
+        val decoded = json.decodeFromString<ProjectMetadata>(legacyProjectJson)
+        assertEquals(ProjectOrientation.PORTRAIT, decoded.orientation)
+    }
+
+    @Test
+    fun displayIdentityFormatsMacFirstAndCustomLabels() {
+        assertEquals("DD:45:28", lastThreeMacOctets("aa:bb:cc:dd:45:28"))
+        assertEquals("DD:45:28", lastThreeMacOctets("AA-BB-CC-DD-45-28"))
+        assertEquals("CUSTOM", lastThreeMacOctets("custom"))
+
+        // Unnamed BLE display defaults to full MAC + 3-octet pill (no redundant model name)
+        val unnamed =
+            DisplayProfile(
+                id = "1",
+                bleAddress = "aa:bb:cc:dd:45:28",
+                nickname = "",
+            ).displayIdentity()
+        assertFalse(unnamed.hasCustomLabel)
+        assertEquals("AA:BB:CC:DD:45:28", unnamed.primaryTitle)
+        assertEquals("", unnamed.secondarySubtitle)
+        assertEquals("DD:45:28", unnamed.pillTitle)
+
+        // Raw model name copied into nickname is still treated as unnamed
+        val modelOnly =
+            DisplayProfile(
+                id = "2",
+                bleAddress = "AA:BB:CC:DD:45:28",
+                nickname = "inkcard-A0-6",
+            ).displayIdentity()
+        assertFalse(modelOnly.hasCustomLabel)
+        assertEquals("AA:BB:CC:DD:45:28", modelOnly.primaryTitle)
+        assertEquals("DD:45:28", modelOnly.pillTitle)
+
+        // Custom local label becomes primary title and pill title with MAC underneath
+        val custom =
+            DisplayProfile(
+                id = "3",
+                bleAddress = "AA:BB:CC:DD:45:28",
+                nickname = "Meeting Room",
+            ).displayIdentity()
+        assertTrue(custom.hasCustomLabel)
+        assertEquals("Meeting Room", custom.primaryTitle)
+        assertEquals("AA:BB:CC:DD:45:28", custom.secondarySubtitle)
+        assertEquals("Meeting Room", custom.pillTitle)
+
+        // Offline fallback profile keeps its name
+        val offline =
+            DisplayProfile(
+                id = "4",
+                bleAddress = null,
+                nickname = "My E-Ink Display",
+            ).displayIdentity()
+        assertFalse(offline.hasCustomLabel)
+        assertEquals("My E-Ink Display", offline.primaryTitle)
+        assertEquals("Offline profile · 552 × 768", offline.secondarySubtitle)
+        assertEquals("My E-Ink Display", offline.pillTitle)
+    }
 }

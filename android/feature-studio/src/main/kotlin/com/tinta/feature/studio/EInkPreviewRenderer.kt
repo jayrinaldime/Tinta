@@ -21,6 +21,7 @@ import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.CropTransform
 import com.tinta.core.model.ImageAdjustments
 import com.tinta.core.model.PaletteType
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextLayer
 
@@ -40,7 +41,8 @@ data class RenderedEInkResult(
     fun packForHardware(
         width: Int,
         height: Int,
-    ): ByteArray = ColumnMajorPacker.pack4bpp(indices, width, height)
+        orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
+    ): ByteArray = ColumnMajorPacker.pack4bppWithOrientation(indices, width, height, orientation)
 }
 
 /**
@@ -256,7 +258,7 @@ object EInkPreviewRenderer {
                 EInkPalette.argbOf(if (simulatePhysical) EInkPalette.CALIBRATED_RGB else EInkPalette.SRGB_RGB, 0)
             }
 
-        val scaleFactor = width / EInkPalette.DEFAULT_WIDTH.toFloat()
+        val scaleFactor = minOf(width, height) / EInkPalette.DEFAULT_WIDTH.toFloat()
         val textSizePx = layer.sizeSp * 2.1f * scaleFactor
         val maxTextWidth = (width * 0.9f).toInt().coerceAtLeast(32)
 

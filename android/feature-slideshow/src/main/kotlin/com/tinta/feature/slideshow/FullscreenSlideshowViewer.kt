@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.SlideItem
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -71,6 +72,7 @@ fun FullscreenSlideshowViewer(
     slides: List<SlideItem>,
     thumbnails: Map<String, Bitmap>,
     initialIndex: Int,
+    orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     onDismiss: () -> Unit,
     onEditSlide: (SlideItem) -> Unit,
 ) {
@@ -195,8 +197,8 @@ fun FullscreenSlideshowViewer(
                         border = BorderStroke(1.dp, Color(0xFFD0CEC6)),
                         modifier =
                             Modifier
-                                .fillMaxWidth(0.92f)
-                                .aspectRatio(552f / 768f),
+                                .fillMaxWidth(if (orientation.isLandscape) 0.98f else 0.92f)
+                                .aspectRatio(orientation.aspectRatio()),
                     ) {
                         Box(
                             modifier =

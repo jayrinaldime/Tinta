@@ -40,9 +40,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinta.core.ble.DiscoveredBleDevice
+import com.tinta.core.model.formatDiscoveredDeviceIdentity
 
 /**
  * First-run "Find Your Display" screen shown only when no display has been saved locally.
@@ -119,8 +121,8 @@ fun FirstRunDisplayScreen(
         OutlinedTextField(
             value = nicknameInput,
             onValueChange = { nicknameInput = it },
-            label = { Text("Display nickname (optional)") },
-            placeholder = { Text("Desk Frame") },
+            label = { Text("Custom label (optional)") },
+            placeholder = { Text("Meeting Room") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -240,6 +242,7 @@ internal fun DiscoveredDisplayRow(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -253,17 +256,26 @@ internal fun DiscoveredDisplayRow(
             ) {
                 MiniatureEInkIcon(modifier = Modifier.size(width = 18.dp, height = 24.dp))
             }
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
+                val identity =
+                    formatDiscoveredDeviceIdentity(
+                        bleAddress = device.address,
+                        modelName = device.name,
+                    )
                 Text(
-                    text = device.name,
+                    text = identity.primaryTitle,
                     color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = "Signal ${signalLabel(device.rssi)}",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

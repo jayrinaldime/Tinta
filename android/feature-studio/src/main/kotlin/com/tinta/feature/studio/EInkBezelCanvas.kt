@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinta.core.eink.EInkPalette
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextLayer
 import kotlin.math.roundToInt
@@ -87,6 +88,7 @@ fun EInkBezelCanvas(
     textOverlayBitmap: Bitmap? = null,
     hasSlide: Boolean,
     usesPhotoBackground: Boolean = true,
+    orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     textLayers: List<TextLayer>,
     selectedTextLayerId: String?,
     onPickPhoto: () -> Unit,
@@ -122,6 +124,12 @@ fun EInkBezelCanvas(
         }
     }
 
+    val logicalWidth = orientation.logicalWidth(EInkPalette.DEFAULT_WIDTH, EInkPalette.DEFAULT_HEIGHT)
+    val logicalHeight = orientation.logicalHeight(EInkPalette.DEFAULT_WIDTH, EInkPalette.DEFAULT_HEIGHT)
+    val bezelStart = if (orientation == ProjectOrientation.LANDSCAPE_CCW) 20.dp else 12.dp
+    val bezelEnd = if (orientation == ProjectOrientation.LANDSCAPE_CW) 20.dp else 12.dp
+    val bezelBottom = if (orientation.isLandscape) 12.dp else 20.dp
+
     Box(
         modifier =
             modifier
@@ -133,12 +141,12 @@ fun EInkBezelCanvas(
                 ).clip(RoundedCornerShape(18.dp))
                 .background(BezelPaper)
                 .border(1.dp, BezelOuterBorder, RoundedCornerShape(18.dp))
-                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 20.dp),
+                .padding(start = bezelStart, end = bezelEnd, top = 12.dp, bottom = bezelBottom),
     ) {
         BoxWithConstraints(
             modifier =
                 Modifier
-                    .aspectRatio(EInkPalette.DEFAULT_WIDTH.toFloat() / EInkPalette.DEFAULT_HEIGHT.toFloat())
+                    .aspectRatio(logicalWidth.toFloat() / logicalHeight.toFloat())
                     .clip(RoundedCornerShape(4.dp))
                     .background(EmptyScreenBg)
                     .border(1.dp, BezelInnerBorder, RoundedCornerShape(4.dp))

@@ -73,7 +73,7 @@ fun DisplayPill(
         }
 
         Text(
-            text = activeDisplay?.nickname ?: "No Display",
+            text = activeDisplay?.displayIdentity()?.pillTitle ?: "No Display",
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,

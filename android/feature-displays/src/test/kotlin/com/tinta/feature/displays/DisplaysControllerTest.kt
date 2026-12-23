@@ -48,4 +48,32 @@ class DisplaysControllerTest {
         assertEquals(4, saved.lastStoredCount)
         assertNotNull(store.getActiveDisplay())
     }
+
+    @Test
+    fun newlyConnectedDisplayDefaultsToMacFirstAndSupportsRenameAndClear() {
+        val store = DisplayProfileStore(tempFolder.newFolder("tinta"))
+        val controller = DisplaysController(store)
+
+        val saved =
+            controller.saveConnectedDisplay(
+                device = DiscoveredBleDevice(address = "aa:bb:cc:dd:45:28", name = "inkcard-A0-6", rssi = -61),
+                nickname = null,
+            )
+        assertEquals("", saved.nickname)
+        assertEquals("AA:BB:CC:DD:45:28", saved.displayIdentity().primaryTitle)
+        assertEquals("DD:45:28", saved.displayIdentity().pillTitle)
+        assertFalse(saved.displayIdentity().hasCustomLabel)
+
+        controller.renameDisplay(saved.id, "Reception")
+        val renamed = requireNotNull(controller.uiState.value.activeDisplay)
+        assertEquals("Reception", renamed.displayIdentity().primaryTitle)
+        assertEquals("Reception", renamed.displayIdentity().pillTitle)
+        assertTrue(renamed.displayIdentity().hasCustomLabel)
+
+        controller.renameDisplay(saved.id, "")
+        val cleared = requireNotNull(controller.uiState.value.activeDisplay)
+        assertEquals("AA:BB:CC:DD:45:28", cleared.displayIdentity().primaryTitle)
+        assertEquals("DD:45:28", cleared.displayIdentity().pillTitle)
+        assertFalse(cleared.displayIdentity().hasCustomLabel)
+    }
 }

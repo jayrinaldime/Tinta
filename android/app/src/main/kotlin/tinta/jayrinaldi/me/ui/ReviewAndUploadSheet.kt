@@ -1,39 +1,38 @@
 package tinta.jayrinaldi.me.ui
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,20 +41,35 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.tinta.core.model.DisplayProfile
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.TargetDeviceSpec
 import com.tinta.core.model.UploadState
 import com.tinta.feature.slideshow.SwitchIntervalPresets
 
 /**
- * Shared **Review & Upload** bottom sheet used by both Studio and Slideshow.
+ * Resolves whether [activeDisplay] is ready to accept an upload for [projectSpec], returning a
+ * user-facing disabled reason when it cannot be uploaded to.
+ */
+fun resolveActiveTargetIssue(
+    activeDisplay: DisplayProfile?,
+    projectSpec: TargetDeviceSpec,
+): String? =
+    when {
+        activeDisplay == null -> "No display selected. Choose one from the top-right pill first."
+        activeDisplay.bleAddress.isNullOrBlank() ->
+            "This is an offline profile. Connect a physical display from the top-right pill to upload."
+        !activeDisplay.spec.isCompatibleWith(projectSpec) ->
+            "Incompatible display (${activeDisplay.spec.width} × ${activeDisplay.spec.height})."
+        else -> null
+    }
+
+/**
+ * Unified **Review & Upload** bottom sheet shared across Studio, Slideshow, Color Test Card, and
+ * Clear Display.
  *
- * Displays:
- * - Framed E-Ink preview thumbnail.
- * - Plain-language summary (*"First 6 of 9 photos"* when > 6).
- * - **Target Displays** multi-select checkboxes filtering by [TargetDeviceSpec] compatibility.
- * - Live upload progress bound to `BleUploadService`.
+ * Always targets the single active display selected in the top-right header pill and locks sheet
+ * dismissal while a transfer or `~22s` display refresh is active.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,58 +78,45 @@ fun ReviewAndUploadSheet(
     summaryLabel: String,
     previewBitmap: Bitmap?,
     projectSpec: TargetDeviceSpec,
+    orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     switchIntervalSec: Int?,
-    savedDisplays: List<DisplayProfile>,
+    activeDisplay: DisplayProfile?,
     uploadState: UploadState,
+    actionButtonLabel: String = "Upload",
+    noteText: String? = null,
     onDismiss: () -> Unit,
-    onStartUpload: (selectedDisplays: List<DisplayProfile>) -> Unit,
+    onStartUpload: (targetDisplay: DisplayProfile) -> Unit,
     onCancelUpload: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val compatibleDisplays =
-        remember(savedDisplays, projectSpec) {
-            savedDisplays.filter {
-                it.spec.isCompatibleWith(projectSpec) && !it.bleAddress.isNullOrBlank()
-            }
-        }
-    val orderedDisplays =
-        remember(savedDisplays, projectSpec) {
-            savedDisplays.sortedByDescending {
-                it.spec.isCompatibleWith(projectSpec) && !it.bleAddress.isNullOrBlank()
-            }
-        }
-    val nicknameCounts =
-        remember(savedDisplays) {
-            savedDisplays.groupingBy { it.nickname }.eachCount()
-        }
-    val selectedIds =
-        remember {
-            mutableStateListOf<String>().apply {
-                compatibleDisplays.firstOrNull()?.let { add(it.id) }
-            }
-        }
-
-    // Preserve user selections across savedDisplays refreshes; only prune removed displays.
-    LaunchedEffect(savedDisplays) {
-        val validIds = compatibleDisplays.map { it.id }.toSet()
-        selectedIds.removeAll { it !in validIds }
-        if (selectedIds.isEmpty()) {
-            compatibleDisplays.firstOrNull()?.let { selectedIds.add(it.id) }
-        }
-    }
-
     val isRefreshing = uploadState is UploadState.Refreshing
     val isCancellable =
         uploadState is UploadState.Preparing ||
             uploadState is UploadState.Connecting ||
             uploadState is UploadState.Uploading
     val isBusy = isCancellable || isRefreshing
+    val latestIsBusy by rememberUpdatedState(isBusy)
+
+    val sheetState =
+        rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { targetValue ->
+                !(latestIsBusy && targetValue == SheetValue.Hidden)
+            },
+        )
+
+    BackHandler(enabled = isBusy) {
+        // Block system Back dismissal while uploading or refreshing the E-Ink panel.
+    }
+
+    val targetIssue = resolveActiveTargetIssue(activeDisplay, projectSpec)
+    val canUpload = targetIssue == null && activeDisplay != null
 
     ModalBottomSheet(
         onDismissRequest = {
             if (!isBusy) onDismiss()
         },
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !isBusy),
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Column(
@@ -144,8 +145,8 @@ fun ReviewAndUploadSheet(
                     border = BorderStroke(1.dp, Color(0xFFD0CEC6)),
                     modifier =
                         Modifier
-                            .width(72.dp)
-                            .aspectRatio(552f / 768f),
+                            .width(if (orientation.isLandscape) 96.dp else 72.dp)
+                            .aspectRatio(orientation.aspectRatio(projectSpec)),
                 ) {
                     Box(
                         modifier =
@@ -160,7 +161,7 @@ fun ReviewAndUploadSheet(
                                 bitmap = previewBitmap.asImageBitmap(),
                                 contentDescription = "Upload preview",
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
                     }
@@ -176,8 +177,11 @@ fun ReviewAndUploadSheet(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
+                    val logicalW = projectSpec.logicalWidth(orientation)
+                    val logicalH = projectSpec.logicalHeight(orientation)
+                    val orientLabel = if (orientation.isLandscape) " · ${orientation.shortLabel}" else ""
                     Text(
-                        text = "${projectSpec.width} × ${projectSpec.height} · ${projectSpec.colorCount}-Color display",
+                        text = "$logicalW × $logicalH$orientLabel · ${projectSpec.colorCount}-Color",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -189,143 +193,24 @@ fun ReviewAndUploadSheet(
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = "Target Displays",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    if (compatibleDisplays.size > 1) {
+                    if (!noteText.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "${selectedIds.size} of ${compatibleDisplays.size} selected",
-                            fontSize = 11.sp,
+                            text = noteText,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                if (compatibleDisplays.size > 1 && !isBusy) {
-                    val allSelected = selectedIds.size == compatibleDisplays.size
-                    TextButton(
-                        onClick = {
-                            if (allSelected) {
-                                selectedIds.clear()
-                            } else {
-                                compatibleDisplays.forEach { display ->
-                                    if (display.id !in selectedIds) {
-                                        selectedIds.add(display.id)
-                                    }
-                                }
-                            }
-                        },
-                    ) {
-                        Text(if (allSelected) "Clear all" else "Select all")
-                    }
-                }
             }
-            Spacer(modifier = Modifier.height(6.dp))
 
-            if (orderedDisplays.isEmpty()) {
+            if (targetIssue != null) {
+                Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = "No displays saved yet. Connect a display from the top-right pill first.",
+                    text = targetIssue,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.error,
                 )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    orderedDisplays.forEach { display ->
-                        val isCompatible = display.spec.isCompatibleWith(projectSpec)
-                        val hasAddress = !display.bleAddress.isNullOrBlank()
-                        val selectable = isCompatible && hasAddress && !isBusy
-                        val checked = display.id in selectedIds
-                        val hasDuplicateName = (nicknameCounts[display.nickname] ?: 0) > 1
-                        val shortAddr = display.bleAddress?.takeLast(5)
-                        val displayTitle =
-                            if (hasDuplicateName && shortAddr != null) {
-                                "${display.nickname} · $shortAddr"
-                            } else {
-                                display.nickname
-                            }
-                        val subtitle =
-                            when {
-                                !hasAddress -> "Offline profile · pair to upload"
-                                !isCompatible ->
-                                    "Different screen size (${display.spec.width} × ${display.spec.height})"
-                                display.lastBatteryPercent != null -> "Battery ${display.lastBatteryPercent}%"
-                                else -> "Ready to upload"
-                            }
-
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border =
-                                BorderStroke(
-                                    1.dp,
-                                    if (checked) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outline
-                                    },
-                                ),
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = selectable) {
-                                        if (checked) {
-                                            selectedIds.remove(display.id)
-                                        } else {
-                                            selectedIds.add(display.id)
-                                        }
-                                    },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { wantChecked ->
-                                        if (!selectable) return@Checkbox
-                                        if (wantChecked && display.id !in selectedIds) {
-                                            selectedIds.add(display.id)
-                                        } else if (!wantChecked) {
-                                            selectedIds.remove(display.id)
-                                        }
-                                    },
-                                    enabled = selectable,
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = displayTitle,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color =
-                                            if (selectable || checked) {
-                                                MaterialTheme.colorScheme.onSurface
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                    )
-                                    Text(
-                                        text = subtitle,
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
             }
 
             // Live upload status bound to BleUploadService
@@ -377,10 +262,9 @@ fun ReviewAndUploadSheet(
                     ) {
                         Text("Close")
                     }
-                    val chosenDisplays = savedDisplays.filter { it.id in selectedIds }
                     Button(
-                        onClick = { onStartUpload(chosenDisplays) },
-                        enabled = chosenDisplays.isNotEmpty(),
+                        onClick = { activeDisplay?.let(onStartUpload) },
+                        enabled = canUpload,
                         shape = RoundedCornerShape(14.dp),
                         colors =
                             ButtonDefaults.buttonColors(
@@ -392,13 +276,7 @@ fun ReviewAndUploadSheet(
                                 .weight(1.3f)
                                 .height(48.dp),
                     ) {
-                        val buttonText =
-                            if (chosenDisplays.size > 1) {
-                                "Upload to ${chosenDisplays.size}"
-                            } else {
-                                "Upload"
-                            }
-                        Text(buttonText, fontWeight = FontWeight.Bold)
+                        Text(actionButtonLabel, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -417,38 +295,68 @@ private fun UploadProgressCard(uploadState: UploadState) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            val statusText =
-                when (uploadState) {
-                    UploadState.Idle -> ""
-                    is UploadState.Preparing -> uploadState.message
-                    is UploadState.Connecting -> "Connecting to ${uploadState.displayName}..."
-                    is UploadState.Uploading ->
-                        if (uploadState.totalSlides > 1) {
-                            "${uploadState.displayName} · Uploading ${uploadState.currentSlide} of ${uploadState.totalSlides}..."
-                        } else {
-                            "${uploadState.displayName} · Uploading..."
-                        }
-                    is UploadState.Refreshing -> {
-                        val secLabel = uploadState.remainingSeconds?.let { " (${it}s)" } ?: ""
-                        if (uploadState.totalSlides > 1) {
-                            "${uploadState.displayName} · " +
-                                "Refreshing ${uploadState.currentSlide} of ${uploadState.totalSlides}$secLabel..."
-                        } else {
-                            "${uploadState.displayName} · Refreshing display$secLabel..."
-                        }
-                    }
-                    is UploadState.Completed -> uploadState.summary
-                    is UploadState.Failed -> uploadState.message
+            val titleText: String?
+            val statusText: String
+            when (uploadState) {
+                UploadState.Idle -> {
+                    titleText = null
+                    statusText = ""
                 }
+                is UploadState.Preparing -> {
+                    titleText = null
+                    statusText = uploadState.message
+                }
+                is UploadState.Connecting -> {
+                    titleText = uploadState.displayName
+                    statusText = "Connecting..."
+                }
+                is UploadState.Uploading -> {
+                    titleText = uploadState.displayName
+                    statusText =
+                        if (uploadState.totalSlides > 1) {
+                            "Uploading ${uploadState.currentSlide} of ${uploadState.totalSlides}..."
+                        } else {
+                            "Uploading..."
+                        }
+                }
+                is UploadState.Refreshing -> {
+                    titleText = uploadState.displayName
+                    val secLabel = uploadState.remainingSeconds?.let { " (${it}s)" } ?: ""
+                    statusText =
+                        if (uploadState.totalSlides > 1) {
+                            "Refreshing ${uploadState.currentSlide} of ${uploadState.totalSlides}$secLabel..."
+                        } else {
+                            "Refreshing display$secLabel..."
+                        }
+                }
+                is UploadState.Completed -> {
+                    titleText = null
+                    statusText = uploadState.summary
+                }
+                is UploadState.Failed -> {
+                    titleText = null
+                    statusText = uploadState.message
+                }
+            }
+            if (!titleText.isNullOrBlank()) {
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+            }
             Text(
                 text = statusText,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (titleText.isNullOrBlank()) FontWeight.Medium else FontWeight.Normal,
                 color =
                     when (uploadState) {
                         is UploadState.Failed -> MaterialTheme.colorScheme.error
                         is UploadState.Completed -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurface
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
             )
             when (uploadState) {
