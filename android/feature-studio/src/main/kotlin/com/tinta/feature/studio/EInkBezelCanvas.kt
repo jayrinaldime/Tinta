@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,7 +33,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Gradient
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,14 +66,23 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinta.core.eink.EInkPalette
+import com.tinta.core.model.CanvasOverlay
+import com.tinta.core.model.ImageLayer
+import com.tinta.core.model.ProjectOrientation
+import com.tinta.core.model.ShapeLayer
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextLayer
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val BezelPaper = Color(0xFFE8E6DF)
+private val BezelOuterBorder = Color(0xFFCFC8B8)
 private val BezelInnerBorder = Color(0xFFC9C5BA)
 private val EmptyScreenBg = Color(0xFFDDDBD2)
-private val SelectionAmber = Color(0xFFF59E0B)
+private val BezelShadowColor = Color(0x331C2327)
 
 /**
  * Tactile `552:768` physical E-Ink hardware bezel with direct multi-touch photo framing
@@ -76,21 +91,49 @@ private val SelectionAmber = Color(0xFFF59E0B)
 @Composable
 fun EInkBezelCanvas(
     previewBitmap: Bitmap?,
-    hasPhoto: Boolean,
+    backgroundOnlyBitmap: Bitmap? = null,
+    textOverlayBitmap: Bitmap? = null,
+    hasSlide: Boolean,
+    usesPhotoBackground: Boolean = true,
+    orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     textLayers: List<TextLayer>,
     selectedTextLayerId: String?,
+    imageLayers: List<ImageLayer> = emptyList(),
+    selectedImageLayerId: String? = null,
+    shapeLayers: List<ShapeLayer> = emptyList(),
+    selectedShapeLayerId: String? = null,
+    overlayBitmaps: Map<String, Bitmap> = emptyMap(),
     onPickPhoto: () -> Unit,
+    onStartSolid: () -> Unit = {},
+    onStartGradient: () -> Unit = {},
+    onCanvasTap: () -> Unit = {},
     onTransformDelta: (scaleFactor: Float, panDx: Float, panDy: Float) -> Unit,
     onDoubleTapReset: () -> Unit,
     onSelectTextLayer: (String?) -> Unit,
     onMoveTextLayer: (id: String, dxNormalized: Float, dyNormalized: Float) -> Unit,
     onScaleTextLayer: (id: String, scaleFactor: Float) -> Unit,
     onRotateTextLayer: (id: String, deltaDeg: Float) -> Unit,
+    onSelectImageLayer: (String?) -> Unit = {},
+    onMoveImageLayer: (id: String, dxNormalized: Float, dyNormalized: Float) -> Unit = { _, _, _ -> },
+    onScaleImageLayer: (id: String, scaleFactor: Float) -> Unit = { _, _ -> },
+    onRotateImageLayer: (id: String, deltaDeg: Float) -> Unit = { _, _ -> },
+    onSelectShapeLayer: (String?) -> Unit = {},
+    onMoveShapeLayer: (id: String, dxNormalized: Float, dyNormalized: Float) -> Unit = { _, _, _ -> },
+    onScaleShapeLayer: (id: String, scaleFactor: Float) -> Unit = { _, _ -> },
+    onRotateShapeLayer: (id: String, deltaDeg: Float) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    // GPU-accelerated live gesture deltas applied directly via graphicsLayer at 60/120 FPS
-    // while fingers are down, then committed to the E-Ink renderer on lift.
+    val hasSelectedOverlay =
+        selectedTextLayerId != null || selectedImageLayerId != null || selectedShapeLayerId != null
+    val latestOnCanvasTap by rememberUpdatedState(onCanvasTap)
+    val latestOnSelectTextLayer by rememberUpdatedState(onSelectTextLayer)
+    val latestOnSelectImageLayer by rememberUpdatedState(onSelectImageLayer)
+    val latestOnSelectShapeLayer by rememberUpdatedState(onSelectShapeLayer)
+    val latestOnTransformDelta by rememberUpdatedState(onTransformDelta)
+    val latestOnDoubleTapReset by rememberUpdatedState(onDoubleTapReset)
+    // GPU-accelerated live gesture deltas applied directly via graphicsLayer ONLY to the photo
+    // background layer while fingers are down, keeping text overlays completely stationary.
     var liveScale by remember { mutableFloatStateOf(1f) }
     var livePanX by remember { mutableFloatStateOf(0f) }
     var livePanY by remember { mutableFloatStateOf(0f) }
@@ -105,24 +148,34 @@ fun EInkBezelCanvas(
         }
     }
 
+    val logicalWidth = orientation.logicalWidth(EInkPalette.DEFAULT_WIDTH, EInkPalette.DEFAULT_HEIGHT)
+    val logicalHeight = orientation.logicalHeight(EInkPalette.DEFAULT_WIDTH, EInkPalette.DEFAULT_HEIGHT)
+    val bezelStart = if (orientation == ProjectOrientation.LANDSCAPE_CCW) 20.dp else 12.dp
+    val bezelEnd = if (orientation == ProjectOrientation.LANDSCAPE_CW) 20.dp else 12.dp
+    val bezelBottom = if (orientation.isLandscape) 12.dp else 20.dp
+
     Box(
         modifier =
             modifier
-                .shadow(elevation = 14.dp, shape = RoundedCornerShape(18.dp))
-                .clip(RoundedCornerShape(18.dp))
+                .shadow(
+                    elevation = 16.dp,
+                    shape = RoundedCornerShape(18.dp),
+                    ambientColor = BezelShadowColor,
+                    spotColor = BezelShadowColor,
+                ).clip(RoundedCornerShape(18.dp))
                 .background(BezelPaper)
-                .border(1.dp, Color(0xFFD2CEC3), RoundedCornerShape(18.dp))
-                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 20.dp),
+                .border(1.dp, BezelOuterBorder, RoundedCornerShape(18.dp))
+                .padding(start = bezelStart, end = bezelEnd, top = 12.dp, bottom = bezelBottom),
     ) {
         BoxWithConstraints(
             modifier =
                 Modifier
-                    .aspectRatio(EInkPalette.DEFAULT_WIDTH.toFloat() / EInkPalette.DEFAULT_HEIGHT.toFloat())
+                    .aspectRatio(logicalWidth.toFloat() / logicalHeight.toFloat())
                     .clip(RoundedCornerShape(4.dp))
                     .background(EmptyScreenBg)
                     .border(1.dp, BezelInnerBorder, RoundedCornerShape(4.dp))
                     .then(
-                        if (hasPhoto && selectedTextLayerId == null) {
+                        if (hasSlide && usesPhotoBackground && !hasSelectedOverlay) {
                             Modifier
                                 .pointerInput(Unit) {
                                     awaitEachGesture {
@@ -147,7 +200,7 @@ fun EInkBezelCanvas(
                                         } while (event.changes.any { it.pressed })
                                         isGesturing = false
                                         if (accZoom != 1f || accPanX != 0f || accPanY != 0f) {
-                                            onTransformDelta(
+                                            latestOnTransformDelta(
                                                 accZoom,
                                                 accPanX / size.width.coerceAtLeast(1),
                                                 accPanY / size.height.coerceAtLeast(1),
@@ -160,14 +213,29 @@ fun EInkBezelCanvas(
                                             liveScale = 1f
                                             livePanX = 0f
                                             livePanY = 0f
-                                            onDoubleTapReset()
+                                            latestOnDoubleTapReset()
                                         },
-                                        onTap = { onSelectTextLayer(null) },
+                                        onTap = {
+                                            latestOnSelectTextLayer(null)
+                                            latestOnSelectImageLayer(null)
+                                            latestOnSelectShapeLayer(null)
+                                            latestOnCanvasTap()
+                                        },
                                     )
                                 }
-                        } else if (hasPhoto) {
-                            Modifier.pointerInput(Unit) {
-                                detectTapGestures(onTap = { onSelectTextLayer(null) })
+                        } else if (hasSlide) {
+                            Modifier.pointerInput(hasSelectedOverlay, usesPhotoBackground) {
+                                detectTapGestures(
+                                    onTap = {
+                                        if (hasSelectedOverlay) {
+                                            latestOnSelectTextLayer(null)
+                                            latestOnSelectImageLayer(null)
+                                            latestOnSelectShapeLayer(null)
+                                        } else {
+                                            latestOnCanvasTap()
+                                        }
+                                    },
+                                )
                             }
                         } else {
                             Modifier.clickable(onClick = onPickPhoto)
@@ -177,12 +245,18 @@ fun EInkBezelCanvas(
             val canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
             val canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-            if (!hasPhoto) {
-                EmptyStudioPrompt(modifier = Modifier.fillMaxSize())
-            } else if (previewBitmap != null) {
+            if (!hasSlide) {
+                EmptyStudioPrompt(
+                    onPickPhoto = onPickPhoto,
+                    onStartSolid = onStartSolid,
+                    onStartGradient = onStartGradient,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (isGesturing && backgroundOnlyBitmap != null && textOverlayBitmap != null) {
+                // Decoupled gesture mode: ONLY the photo layer transforms; text stays pinned.
                 Image(
-                    bitmap = previewBitmap.asImageBitmap(),
-                    contentDescription = "E-Ink preview",
+                    bitmap = backgroundOnlyBitmap.asImageBitmap(),
+                    contentDescription = "E-Ink photo background",
                     contentScale = ContentScale.FillBounds,
                     modifier =
                         Modifier
@@ -194,28 +268,117 @@ fun EInkBezelCanvas(
                                 translationY = livePanY
                             },
                 )
+                Image(
+                    bitmap = textOverlayBitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (previewBitmap != null) {
+                Image(
+                    bitmap = previewBitmap.asImageBitmap(),
+                    contentDescription = "E-Ink preview",
+                    contentScale = ContentScale.FillBounds,
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (usesPhotoBackground && isGesturing) {
+                                    Modifier.graphicsLayer {
+                                        scaleX = liveScale
+                                        scaleY = liveScale
+                                        translationX = livePanX
+                                        translationY = livePanY
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                )
             }
 
-            // Interactive text layer selection overlays & drag/pinch/rotate handles
-            if (hasPhoto) {
-                textLayers.forEach { layer ->
-                    val isSelected = layer.id == selectedTextLayerId
-                    if (isSelected) {
-                        SelectedTextOverlayHandle(
-                            layer = layer,
-                            canvasWidthPx = canvasWidthPx,
-                            canvasHeightPx = canvasHeightPx,
-                            onMove = { dx, dy -> onMoveTextLayer(layer.id, dx, dy) },
-                            onScale = { factor -> onScaleTextLayer(layer.id, factor) },
-                            onRotateDelta = { deg -> onRotateTextLayer(layer.id, deg) },
-                        )
-                    } else {
-                        UnselectedTextHitTarget(
-                            layer = layer,
-                            canvasWidthPx = canvasWidthPx,
-                            canvasHeightPx = canvasHeightPx,
-                            onSelect = { onSelectTextLayer(layer.id) },
-                        )
+            // Interactive foreground overlay selection boxes & drag/pinch/rotate handles in zIndex order
+            if (hasSlide) {
+                val orderedOverlays =
+                    buildList {
+                        shapeLayers.forEach { add(CanvasOverlay.Shape(it)) }
+                        imageLayers.forEach { add(CanvasOverlay.Image(it)) }
+                        textLayers.forEach { add(CanvasOverlay.Text(it)) }
+                    }.sortedBy { it.zIndex }
+
+                orderedOverlays.forEach { overlay ->
+                    when (overlay) {
+                        is CanvasOverlay.Text -> {
+                            val layer = overlay.layer
+                            if (layer.id == selectedTextLayerId) {
+                                SelectedTextOverlayHandle(
+                                    layer = layer,
+                                    canvasWidthPx = canvasWidthPx,
+                                    canvasHeightPx = canvasHeightPx,
+                                    onMove = { dx, dy -> onMoveTextLayer(layer.id, dx, dy) },
+                                    onScale = { factor -> onScaleTextLayer(layer.id, factor) },
+                                    onRotateDelta = { deg -> onRotateTextLayer(layer.id, deg) },
+                                )
+                            } else {
+                                UnselectedTextHitTarget(
+                                    layer = layer,
+                                    canvasWidthPx = canvasWidthPx,
+                                    canvasHeightPx = canvasHeightPx,
+                                    onSelect = { onSelectTextLayer(layer.id) },
+                                )
+                            }
+                        }
+
+                        is CanvasOverlay.Image -> {
+                            val layer = overlay.layer
+                            val bmp = overlayBitmaps[layer.assetFileName]
+                            val baseSize = min(canvasWidthPx, canvasHeightPx) * layer.scale.coerceIn(0.05f, 3f)
+                            val (boxWpx, boxHpx) =
+                                if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                                    val longEdge = max(bmp.width, bmp.height).toFloat()
+                                    (bmp.width * baseSize / longEdge) to (bmp.height * baseSize / longEdge)
+                                } else {
+                                    baseSize to baseSize
+                                }
+                            OverlayInteractiveBounds(
+                                overlayId = layer.id,
+                                xNorm = layer.x,
+                                yNorm = layer.y,
+                                boxWidthPx = boxWpx.coerceAtLeast(32f),
+                                boxHeightPx = boxHpx.coerceAtLeast(32f),
+                                rotationDeg = layer.rotationDeg,
+                                canvasWidthPx = canvasWidthPx,
+                                canvasHeightPx = canvasHeightPx,
+                                isSelected = layer.id == selectedImageLayerId,
+                                rotateContentDescription = "Rotate image overlay",
+                                onSelect = { onSelectImageLayer(layer.id) },
+                                onMove = { dx, dy -> onMoveImageLayer(layer.id, dx, dy) },
+                                onScale = { factor -> onScaleImageLayer(layer.id, factor) },
+                                onRotateDelta = { deg -> onRotateImageLayer(layer.id, deg) },
+                            )
+                        }
+
+                        is CanvasOverlay.Shape -> {
+                            val layer = overlay.layer
+                            val boxWpx = (layer.widthNorm * canvasWidthPx).coerceAtLeast(32f)
+                            val boxHpx = (layer.heightNorm * canvasHeightPx).coerceAtLeast(32f)
+                            OverlayInteractiveBounds(
+                                overlayId = layer.id,
+                                xNorm = layer.x,
+                                yNorm = layer.y,
+                                boxWidthPx = boxWpx,
+                                boxHeightPx = boxHpx,
+                                rotationDeg = layer.rotationDeg,
+                                canvasWidthPx = canvasWidthPx,
+                                canvasHeightPx = canvasHeightPx,
+                                isSelected = layer.id == selectedShapeLayerId,
+                                rotateContentDescription = "Rotate shape",
+                                onSelect = { onSelectShapeLayer(layer.id) },
+                                onMove = { dx, dy -> onMoveShapeLayer(layer.id, dx, dy) },
+                                onScale = { factor -> onScaleShapeLayer(layer.id, factor) },
+                                onRotateDelta = { deg -> onRotateShapeLayer(layer.id, deg) },
+                            )
+                        }
                     }
                 }
             }
@@ -224,9 +387,14 @@ fun EInkBezelCanvas(
 }
 
 @Composable
-private fun EmptyStudioPrompt(modifier: Modifier = Modifier) {
+private fun EmptyStudioPrompt(
+    onPickPhoto: () -> Unit,
+    onStartSolid: () -> Unit,
+    onStartGradient: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(
-        modifier = modifier.padding(24.dp),
+        modifier = modifier.padding(20.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -234,23 +402,79 @@ private fun EmptyStudioPrompt(modifier: Modifier = Modifier) {
             imageVector = Icons.Rounded.AddPhotoAlternate,
             contentDescription = null,
             tint = Color(0xFF4B5563),
-            modifier = Modifier.size(48.dp),
+            modifier = Modifier.size(44.dp),
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = "Tap to pick a photo",
             color = Color(0xFF2E2931),
-            fontSize = 16.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Frame with pinch & drag.\nAdd crisp text or memes.",
+            text = "Or start a signboard:",
             color = Color(0xFF5A5650),
             fontSize = 12.sp,
             textAlign = TextAlign.Center,
         )
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                onClick = onStartSolid,
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFFF5F2EA),
+                modifier = Modifier.border(1.dp, BezelInnerBorder, RoundedCornerShape(10.dp)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Palette,
+                        contentDescription = null,
+                        tint = Color(0xFF2E2931),
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Solid",
+                        color = Color(0xFF2E2931),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            Surface(
+                onClick = onStartGradient,
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFFF5F2EA),
+                modifier = Modifier.border(1.dp, BezelInnerBorder, RoundedCornerShape(10.dp)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Gradient,
+                        contentDescription = null,
+                        tint = Color(0xFF2E2931),
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Gradient",
+                        color = Color(0xFF2E2931),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -263,6 +487,7 @@ private fun UnselectedTextHitTarget(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val latestRotationDeg by rememberUpdatedState(layer.rotationDeg)
     val (boxWpx, boxHpx) =
         remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx) {
             measureTextLayerBoundsPx(context, layer, canvasWidthPx)
@@ -299,6 +524,7 @@ private fun SelectedTextOverlayHandle(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val latestRotationDeg by rememberUpdatedState(layer.rotationDeg)
     val (boxWpx, boxHpx) =
         remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx) {
             measureTextLayerBoundsPx(context, layer, canvasWidthPx)
@@ -323,7 +549,8 @@ private fun SelectedTextOverlayHandle(
                 .pointerInput(layer.id) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         if (pan.x != 0f || pan.y != 0f) {
-                            onMove(pan.x / canvasWidthPx, pan.y / canvasHeightPx)
+                            val (canvasDx, canvasDy) = localPanToCanvasDelta(pan, latestRotationDeg)
+                            onMove(canvasDx / canvasWidthPx, canvasDy / canvasHeightPx)
                         }
                         if (zoom != 1f) {
                             onScale(zoom)
@@ -336,7 +563,7 @@ private fun SelectedTextOverlayHandle(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .border(1.5.dp, SelectionAmber, RoundedCornerShape(8.dp))
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
                     .background(
                         if (layer.style == TextBoxStyle.PILL) {
                             Color.Black.copy(alpha = 0.16f)
@@ -355,8 +582,8 @@ private fun SelectedTextOverlayHandle(
                     .offset(x = 12.dp, y = (-12).dp)
                     .size(28.dp)
                     .clip(CircleShape)
-                    .background(SelectionAmber)
-                    .border(1.5.dp, Color(0xFF0E1013), CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
                     .pointerInput(layer.id) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
@@ -368,11 +595,128 @@ private fun SelectedTextOverlayHandle(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.RotateRight,
                 contentDescription = "Rotate text",
-                tint = Color(0xFF14110B),
+                tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(16.dp),
             )
         }
     }
+}
+
+@Composable
+private fun OverlayInteractiveBounds(
+    overlayId: String,
+    xNorm: Float,
+    yNorm: Float,
+    boxWidthPx: Float,
+    boxHeightPx: Float,
+    rotationDeg: Float,
+    canvasWidthPx: Float,
+    canvasHeightPx: Float,
+    isSelected: Boolean,
+    rotateContentDescription: String,
+    onSelect: () -> Unit,
+    onMove: (dxNormalized: Float, dyNormalized: Float) -> Unit,
+    onScale: (scaleFactor: Float) -> Unit,
+    onRotateDelta: (deltaDeg: Float) -> Unit,
+) {
+    val density = LocalDensity.current
+    val latestRotationDeg by rememberUpdatedState(rotationDeg)
+    val padPx = with(density) { 6.dp.toPx() }
+    val totalWpx = boxWidthPx + padPx * 2f
+    val totalHpx = boxHeightPx + padPx * 2f
+
+    if (!isSelected) {
+        Box(
+            modifier =
+                Modifier
+                    .offset {
+                        IntOffset(
+                            x = (xNorm * canvasWidthPx - totalWpx / 2f).roundToInt(),
+                            y = (yNorm * canvasHeightPx - totalHpx / 2f).roundToInt(),
+                        )
+                    }.size(
+                        width = with(density) { totalWpx.toDp() },
+                        height = with(density) { totalHpx.toDp() },
+                    ).rotate(rotationDeg)
+                    .clickable(onClick = onSelect),
+        )
+        return
+    }
+
+    Box(
+        modifier =
+            Modifier
+                .offset {
+                    IntOffset(
+                        x = (xNorm * canvasWidthPx - totalWpx / 2f).roundToInt(),
+                        y = (yNorm * canvasHeightPx - totalHpx / 2f).roundToInt(),
+                    )
+                }.size(
+                    width = with(density) { totalWpx.toDp() },
+                    height = with(density) { totalHpx.toDp() },
+                ).rotate(rotationDeg)
+                .pointerInput(overlayId) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        if (pan.x != 0f || pan.y != 0f) {
+                            val (canvasDx, canvasDy) = localPanToCanvasDelta(pan, latestRotationDeg)
+                            onMove(canvasDx / canvasWidthPx, canvasDy / canvasHeightPx)
+                        }
+                        if (zoom != 1f) {
+                            onScale(zoom)
+                        }
+                    }
+                },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)),
+        )
+
+        Box(
+            modifier =
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 12.dp, y = (-12).dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    .pointerInput(overlayId) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            onRotateDelta(dragAmount.x * 0.65f)
+                        }
+                    },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.RotateRight,
+                contentDescription = rotateContentDescription,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Converts a drag delta captured inside a `.rotate(rotationDeg)` modifier back into unrotated
+ * canvas space so dragging right always moves the overlay right on screen.
+ */
+private fun localPanToCanvasDelta(
+    pan: Offset,
+    rotationDeg: Float,
+): Pair<Float, Float> {
+    if (rotationDeg == 0f) return pan.x to pan.y
+    val rad = Math.toRadians(rotationDeg.toDouble())
+    val cosR = cos(rad).toFloat()
+    val sinR = sin(rad).toFloat()
+    val canvasDx = pan.x * cosR - pan.y * sinR
+    val canvasDy = pan.x * sinR + pan.y * cosR
+    return canvasDx to canvasDy
 }
 
 /**

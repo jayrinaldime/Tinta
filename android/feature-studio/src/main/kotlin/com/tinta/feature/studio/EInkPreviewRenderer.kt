@@ -12,41 +12,59 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withTranslation
+import com.tinta.core.eink.ArgbImage
+import com.tinta.core.eink.CanvasBackgroundRenderer
 import com.tinta.core.eink.ColumnMajorPacker
 import com.tinta.core.eink.EInkDitherer
 import com.tinta.core.eink.EInkPalette
+import com.tinta.core.eink.OverlayRenderer
 import com.tinta.core.eink.PhotoOptimizer
+import com.tinta.core.model.CanvasBackground
+import com.tinta.core.model.CanvasOverlay
 import com.tinta.core.model.CropTransform
 import com.tinta.core.model.ImageAdjustments
+import com.tinta.core.model.ImageLayer
 import com.tinta.core.model.PaletteType
+import com.tinta.core.model.ProjectOrientation
+import com.tinta.core.model.ShapeLayer
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextLayer
 
 /**
  * Output of the E-Ink rendering pipeline used for both Studio preview and BLE upload packing.
+ *
+ * [backgroundOnlyBitmap] and [textOverlayBitmap] allow live photo pan/zoom gestures to move only
+ * the background layer while keeping all text overlays pinned stationary.
  */
 data class RenderedEInkResult(
     val previewBitmap: Bitmap,
     val originalCroppedBitmap: Bitmap,
     val indices: IntArray,
+    val backgroundOnlyBitmap: Bitmap = previewBitmap,
+    val textOverlayBitmap: Bitmap? = null,
 ) {
     fun packForHardware(
         width: Int,
         height: Int,
-    ): ByteArray = ColumnMajorPacker.pack4bpp(indices, width, height)
+        orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
+    ): ByteArray = ColumnMajorPacker.pack4bppWithOrientation(indices, width, height, orientation)
 }
 
 /**
- * Renders a source [Bitmap] with crop transform, `:core-eink` adjustments & dithering, and
- * composites crisp [TextLayer]s using exact hardware palette inks **after** photo dithering.
+ * Renders a photo or signboard [CanvasBackground] with crop transform, `:core-eink` adjustments &
+ * dithering, and composites crisp [TextLayer]s using exact hardware palette inks.
  */
 object EInkPreviewRenderer {
     fun render(
         context: Context,
-        source: Bitmap,
+        source: Bitmap?,
         transform: CropTransform,
         adjustments: ImageAdjustments,
         textLayers: List<TextLayer>,
+        background: CanvasBackground = CanvasBackground.Photo,
+        imageLayers: List<ImageLayer> = emptyList(),
+        shapeLayers: List<ShapeLayer> = emptyList(),
+        overlayBitmaps: Map<String, Bitmap> = emptyMap(),
         targetWidth: Int = EInkPalette.DEFAULT_WIDTH,
         targetHeight: Int = EInkPalette.DEFAULT_HEIGHT,
         previewScaleDivisor: Int = 1,
@@ -55,9 +73,22 @@ object EInkPreviewRenderer {
         val h = (targetHeight / previewScaleDivisor.coerceAtLeast(1)).coerceAtLeast(64)
 
         val cropped = createBitmap(w, h)
-        val cropCanvas = Canvas(cropped)
-        cropCanvas.drawColor(Color.WHITE)
-        drawTransformedSource(cropCanvas, source, transform, w, h)
+        when (background) {
+            CanvasBackground.Photo -> {
+                val cropCanvas = Canvas(cropped)
+                cropCanvas.drawColor(Color.WHITE)
+                if (source != null) {
+                    drawTransformedSource(cropCanvas, source, transform, w, h)
+                }
+            }
+
+            is CanvasBackground.Solid,
+            is CanvasBackground.Gradient,
+            -> {
+                val bgArgb = CanvasBackgroundRenderer.renderBackgroundArgb(w, h, background)
+                cropped.setPixels(bgArgb, 0, w, 0, 0, w, h)
+            }
+        }
 
         val argb = IntArray(w * h)
         cropped.getPixels(argb, 0, w, 0, 0, w, h)
@@ -74,38 +105,126 @@ object EInkPreviewRenderer {
                 )
             }
 
-        val palette = EInkPalette.paletteFor(adjustments.palette)
+        // Solid and gradient signboards are authored in exact sRGB [0..255], so quantize them
+        // against SRGB_RGB (never duller CALIBRATED_RGB, which turns purple/magenta whitish-red).
+        val palette =
+            if (background is CanvasBackground.Photo) {
+                EInkPalette.paletteFor(adjustments.palette)
+            } else {
+                EInkPalette.SRGB_RGB
+            }
         val displayPalette =
             if (adjustments.simulatePhysicalEInk) EInkPalette.CALIBRATED_RGB else EInkPalette.SRGB_RGB
 
-        // Composite text and emoji layers onto the full-color adjusted image BEFORE dithering,
-        // so emojis dither naturally into the 6-color palette while exact palette text stays crisp.
+        val useCalibratedText = adjustments.palette == PaletteType.CALIBRATED
+        val orderedOverlays =
+            buildList {
+                shapeLayers.forEach { add(CanvasOverlay.Shape(it)) }
+                imageLayers.forEach { add(CanvasOverlay.Image(it)) }
+                textLayers.forEach { add(CanvasOverlay.Text(it)) }
+            }.sortedBy { it.zIndex }
+        val hasOverlays = orderedOverlays.isNotEmpty()
+
+        val argbImageCache =
+            if (imageLayers.isNotEmpty()) {
+                buildMap {
+                    imageLayers.forEach { imgLayer ->
+                        val bmp = overlayBitmaps[imgLayer.assetFileName] ?: return@forEach
+                        put(imgLayer.assetFileName, bitmapToArgbImage(bmp))
+                    }
+                }
+            } else {
+                emptyMap()
+            }
+
+        // Render background-only dithered bitmap so live pan/zoom gestures never drag foreground overlays.
+        val backgroundOnlyBitmap =
+            if (hasOverlays && background is CanvasBackground.Photo) {
+                val bgIndices = EInkDitherer.quantize(adjusted, w, h, palette, adjustments.dither)
+                val bgPreviewArgb = EInkDitherer.indicesToArgb(bgIndices, displayPalette)
+                createBitmap(w, h).also { it.setPixels(bgPreviewArgb, 0, w, 0, 0, w, h) }
+            } else {
+                null
+            }
+
+        // Transparent stationary overlay bitmap containing all foreground overlays (for active gestures).
+        val textOverlayBitmap =
+            if (hasOverlays) {
+                renderOverlaysBitmap(
+                    context = context,
+                    orderedOverlays = orderedOverlays,
+                    argbImageCache = argbImageCache,
+                    width = w,
+                    height = h,
+                    simulatePhysical = useCalibratedText,
+                )
+            } else {
+                null
+            }
+
+        // Composite shapes, image overlays, and text/emoji layers onto the full-color adjusted image
+        // BEFORE dithering, so emojis/photos dither naturally while exact palette inks stay crisp.
         val compositeArgb =
-            if (textLayers.isNotEmpty()) {
+            if (hasOverlays) {
+                val originalArgb = IntArray(w * h)
+                cropped.getPixels(originalArgb, 0, w, 0, 0, w, h)
                 val originalCanvas = Canvas(cropped)
                 val compositeBitmap = createBitmap(w, h)
                 compositeBitmap.setPixels(adjusted, 0, w, 0, 0, w, h)
                 val canvas = Canvas(compositeBitmap)
-                val useCalibratedText = adjustments.palette == PaletteType.CALIBRATED
-                textLayers.forEach { layer ->
-                    // Draw on Compare Original bitmap in true sRGB colors (un-dithered)
-                    drawTextLayer(
-                        context = context,
-                        canvas = originalCanvas,
-                        layer = layer,
-                        width = w,
-                        height = h,
-                        simulatePhysical = false,
-                    )
-                    // Draw on adjusted composite bitmap prior to E-Ink dithering
-                    drawTextLayer(
-                        context = context,
-                        canvas = canvas,
-                        layer = layer,
-                        width = w,
-                        height = h,
-                        simulatePhysical = useCalibratedText,
-                    )
+                val compositePixels = IntArray(w * h)
+
+                orderedOverlays.forEach { overlay ->
+                    when (overlay) {
+                        is CanvasOverlay.Shape -> {
+                            // Draw on Compare Original in true sRGB
+                            originalCanvas.let {
+                                cropped.getPixels(originalArgb, 0, w, 0, 0, w, h)
+                                OverlayRenderer.drawShapeLayer(
+                                    originalArgb,
+                                    w,
+                                    h,
+                                    overlay.layer,
+                                    simulatePhysical = false,
+                                )
+                                cropped.setPixels(originalArgb, 0, w, 0, 0, w, h)
+                            }
+                            // Draw on adjusted composite prior to dithering
+                            compositeBitmap.getPixels(compositePixels, 0, w, 0, 0, w, h)
+                            OverlayRenderer.drawShapeLayer(compositePixels, w, h, overlay.layer, useCalibratedText)
+                            compositeBitmap.setPixels(compositePixels, 0, w, 0, 0, w, h)
+                        }
+
+                        is CanvasOverlay.Image -> {
+                            val argbImg = argbImageCache[overlay.layer.assetFileName] ?: return@forEach
+                            cropped.getPixels(originalArgb, 0, w, 0, 0, w, h)
+                            OverlayRenderer.drawImageLayer(originalArgb, w, h, overlay.layer, argbImg)
+                            cropped.setPixels(originalArgb, 0, w, 0, 0, w, h)
+
+                            compositeBitmap.getPixels(compositePixels, 0, w, 0, 0, w, h)
+                            OverlayRenderer.drawImageLayer(compositePixels, w, h, overlay.layer, argbImg)
+                            compositeBitmap.setPixels(compositePixels, 0, w, 0, 0, w, h)
+                        }
+
+                        is CanvasOverlay.Text -> {
+                            drawTextLayer(
+                                context = context,
+                                canvas = originalCanvas,
+                                layer = overlay.layer,
+                                width = w,
+                                height = h,
+                                simulatePhysical = false,
+                            )
+                            drawTextLayer(
+                                context = context,
+                                canvas = canvas,
+                                layer = overlay.layer,
+                                width = w,
+                                height = h,
+                                simulatePhysical = useCalibratedText,
+                            )
+                        }
+                    }
                 }
                 val pixels = IntArray(w * h)
                 compositeBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
@@ -125,7 +244,93 @@ object EInkPreviewRenderer {
             previewBitmap = previewBitmap,
             originalCroppedBitmap = cropped,
             indices = indices,
+            backgroundOnlyBitmap = backgroundOnlyBitmap ?: previewBitmap,
+            textOverlayBitmap = textOverlayBitmap,
         )
+    }
+
+    /**
+     * Renders only [orderedOverlays] onto a transparent bitmap at `width x height`.
+     */
+    private fun renderOverlaysBitmap(
+        context: Context,
+        orderedOverlays: List<CanvasOverlay>,
+        argbImageCache: Map<String, ArgbImage>,
+        width: Int,
+        height: Int,
+        simulatePhysical: Boolean,
+    ): Bitmap {
+        val overlay = createBitmap(width, height)
+        val canvas = Canvas(overlay)
+        val pixels = IntArray(width * height)
+        orderedOverlays.forEach { item ->
+            when (item) {
+                is CanvasOverlay.Shape -> {
+                    overlay.getPixels(pixels, 0, width, 0, 0, width, height)
+                    OverlayRenderer.drawShapeLayer(pixels, width, height, item.layer, simulatePhysical)
+                    overlay.setPixels(pixels, 0, width, 0, 0, width, height)
+                }
+
+                is CanvasOverlay.Image -> {
+                    val img = argbImageCache[item.layer.assetFileName] ?: return@forEach
+                    overlay.getPixels(pixels, 0, width, 0, 0, width, height)
+                    OverlayRenderer.drawImageLayer(pixels, width, height, item.layer, img)
+                    overlay.setPixels(pixels, 0, width, 0, 0, width, height)
+                }
+
+                is CanvasOverlay.Text -> {
+                    drawTextLayer(
+                        context = context,
+                        canvas = canvas,
+                        layer = item.layer,
+                        width = width,
+                        height = height,
+                        simulatePhysical = simulatePhysical,
+                    )
+                }
+            }
+        }
+        return overlay
+    }
+
+    private fun bitmapToArgbImage(bitmap: Bitmap): ArgbImage {
+        val argbBitmap =
+            if (bitmap.config == Bitmap.Config.ARGB_8888) {
+                bitmap
+            } else {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            }
+        val pixels = IntArray(argbBitmap.width * argbBitmap.height)
+        argbBitmap.getPixels(pixels, 0, argbBitmap.width, 0, 0, argbBitmap.width, argbBitmap.height)
+        if (argbBitmap !== bitmap) {
+            argbBitmap.recycle()
+        }
+        return ArgbImage(width = bitmap.width, height = bitmap.height, pixels = pixels)
+    }
+
+    /**
+     * Renders only [textLayers] onto a transparent bitmap at `width x height`.
+     */
+    fun renderTextOverlayBitmap(
+        context: Context,
+        textLayers: List<TextLayer>,
+        width: Int,
+        height: Int,
+        simulatePhysical: Boolean,
+    ): Bitmap {
+        val overlay = createBitmap(width, height)
+        val canvas = Canvas(overlay)
+        textLayers.forEach { layer ->
+            drawTextLayer(
+                context = context,
+                canvas = canvas,
+                layer = layer,
+                width = width,
+                height = height,
+                simulatePhysical = simulatePhysical,
+            )
+        }
+        return overlay
     }
 
     private fun drawTransformedSource(
@@ -176,7 +381,7 @@ object EInkPreviewRenderer {
                 EInkPalette.argbOf(if (simulatePhysical) EInkPalette.CALIBRATED_RGB else EInkPalette.SRGB_RGB, 0)
             }
 
-        val scaleFactor = width / EInkPalette.DEFAULT_WIDTH.toFloat()
+        val scaleFactor = minOf(width, height) / EInkPalette.DEFAULT_WIDTH.toFloat()
         val textSizePx = layer.sizeSp * 2.1f * scaleFactor
         val maxTextWidth = (width * 0.9f).toInt().coerceAtLeast(32)
 
@@ -200,10 +405,15 @@ object EInkPreviewRenderer {
 
             when (layer.style) {
                 TextBoxStyle.OUTLINE -> {
+                    val strokeColor =
+                        layer.outlineColorHex
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { EInkPalette.mapHexToNearestPigment(it, simulatePhysical) }
+                            ?: contrastColor
                     textPaint.style = Paint.Style.STROKE
                     textPaint.strokeWidth = (textSizePx * 0.14f).coerceAtLeast(3f)
                     textPaint.strokeJoin = Paint.Join.ROUND
-                    textPaint.color = contrastColor
+                    textPaint.color = strokeColor
                     layout.draw(this)
                     textPaint.style = Paint.Style.FILL
                     textPaint.color = fillColor
@@ -213,9 +423,14 @@ object EInkPreviewRenderer {
                 TextBoxStyle.PILL -> {
                     val padX = textSizePx * 0.35f
                     val padY = textSizePx * 0.2f
+                    val pillColor =
+                        layer.pillColorHex
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { EInkPalette.mapHexToNearestPigment(it, simulatePhysical) }
+                            ?: contrastColor
                     val bgPaint =
                         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            color = contrastColor
+                            color = pillColor
                             style = Paint.Style.FILL
                         }
                     val maxLineWidth = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f

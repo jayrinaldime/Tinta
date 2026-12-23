@@ -1,5 +1,6 @@
 package com.tinta.core.eink
 
+import com.tinta.core.model.ProjectOrientation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -71,5 +72,72 @@ class ColumnMajorPackerTest {
         assertEquals(418, packets[0].size)
         assertEquals(5, packets[1].size) // 4 header + 1 payload byte
         assertEquals(0x01.toByte(), packets[1][3])
+    }
+
+    @Test
+    fun `landscape CW and CCW rotate 768x552 into 552x768 physical buffer and pack to 211968 bytes`() {
+        val logicalW = 768
+        val logicalH = 552
+        val physW = 552
+        val physH = 768
+        val indices = IntArray(logicalW * logicalH) { 1 } // White (0x1)
+
+        // Distinct corner markers in logical landscape space (768 x 552)
+        indices[0 * logicalW + 0] = 3 // Top-Left -> Red (0x3)
+        indices[0 * logicalW + (logicalW - 1)] = 5 // Top-Right -> Blue (0x5)
+        indices[(logicalH - 1) * logicalW + 0] = 4 // Bottom-Left -> Green (0x6)
+        indices[(logicalH - 1) * logicalW + (logicalW - 1)] = 2 // Bottom-Right -> Yellow (0x2)
+
+        // 90° CW: TL(0,0)->(551,0), TR(767,0)->(551,767), BL(0,551)->(0,0), BR(767,551)->(0,767)
+        val cwRotated =
+            ColumnMajorPacker.rotateForPhysicalBuffer(
+                indices = indices,
+                physicalWidth = physW,
+                physicalHeight = physH,
+                orientation = ProjectOrientation.LANDSCAPE_CW,
+            )
+        assertEquals(3, cwRotated[0 * physW + (physW - 1)])
+        assertEquals(5, cwRotated[(physH - 1) * physW + (physW - 1)])
+        assertEquals(4, cwRotated[0 * physW + 0])
+        assertEquals(2, cwRotated[(physH - 1) * physW + 0])
+
+        val cwPacked =
+            ColumnMajorPacker.pack4bppWithOrientation(
+                indices = indices,
+                physicalWidth = physW,
+                physicalHeight = physH,
+                orientation = ProjectOrientation.LANDSCAPE_CW,
+            )
+        assertEquals(ColumnMajorPacker.EXPECTED_552X768_BYTES, cwPacked.size)
+        // Physical (x=0, y=0) is Green (0x6), (x=0, y=1) is White (0x1) -> byte 0 = 0x61
+        assertEquals(0x61.toByte(), cwPacked[0])
+        // Physical (x=551, y=766) is White (0x1), (x=551, y=767) is Blue (0x5) -> last byte = 0x15
+        assertEquals(0x15.toByte(), cwPacked[cwPacked.lastIndex])
+
+        // 90° CCW: TL(0,0)->(0,767), TR(767,0)->(0,0), BL(0,551)->(551,767), BR(767,551)->(551,0)
+        val ccwRotated =
+            ColumnMajorPacker.rotateForPhysicalBuffer(
+                indices = indices,
+                physicalWidth = physW,
+                physicalHeight = physH,
+                orientation = ProjectOrientation.LANDSCAPE_CCW,
+            )
+        assertEquals(3, ccwRotated[(physH - 1) * physW + 0])
+        assertEquals(5, ccwRotated[0 * physW + 0])
+        assertEquals(4, ccwRotated[(physH - 1) * physW + (physW - 1)])
+        assertEquals(2, ccwRotated[0 * physW + (physW - 1)])
+
+        val ccwPacked =
+            ColumnMajorPacker.pack4bppWithOrientation(
+                indices = indices,
+                physicalWidth = physW,
+                physicalHeight = physH,
+                orientation = ProjectOrientation.LANDSCAPE_CCW,
+            )
+        assertEquals(ColumnMajorPacker.EXPECTED_552X768_BYTES, ccwPacked.size)
+        // Physical (x=0, y=0) is Blue (0x5), (x=0, y=1) is White (0x1) -> byte 0 = 0x51
+        assertEquals(0x51.toByte(), ccwPacked[0])
+        // Physical (x=551, y=766) is White (0x1), (x=551, y=767) is Green (0x6) -> last byte = 0x16
+        assertEquals(0x16.toByte(), ccwPacked[ccwPacked.lastIndex])
     }
 }

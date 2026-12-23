@@ -106,6 +106,53 @@ data class CropTransform(
 )
 
 /**
+ * Per-project logical canvas orientation.
+ *
+ * Physical `inkcard-A0-6` panels are always `552 × 768` portrait buffers; landscape projects
+ * edit in `768 × 552` logical space and rotate automatically during upload packing.
+ */
+@Serializable
+enum class ProjectOrientation(
+    val label: String,
+    val shortLabel: String,
+) {
+    PORTRAIT("Portrait", "Portrait"),
+    LANDSCAPE_CW("Landscape ↻", "Landscape"),
+    LANDSCAPE_CCW("Landscape ↺", "Landscape"),
+    ;
+
+    val isLandscape: Boolean
+        get() = this != PORTRAIT
+
+    fun logicalWidth(
+        physicalWidth: Int,
+        physicalHeight: Int,
+    ): Int = if (isLandscape) physicalHeight else physicalWidth
+
+    fun logicalHeight(
+        physicalWidth: Int,
+        physicalHeight: Int,
+    ): Int = if (isLandscape) physicalWidth else physicalHeight
+
+    fun logicalWidth(spec: TargetDeviceSpec): Int = logicalWidth(spec.width, spec.height)
+
+    fun logicalHeight(spec: TargetDeviceSpec): Int = logicalHeight(spec.width, spec.height)
+
+    fun aspectRatio(spec: TargetDeviceSpec = TargetDeviceSpec()): Float =
+        logicalWidth(spec).toFloat() / logicalHeight(spec).coerceAtLeast(1).toFloat()
+
+    /**
+     * Cycles between `LANDSCAPE_CW` and `LANDSCAPE_CCW` when in landscape mode.
+     */
+    fun flippedLandscape(): ProjectOrientation =
+        when (this) {
+            PORTRAIT -> PORTRAIT
+            LANDSCAPE_CW -> LANDSCAPE_CCW
+            LANDSCAPE_CCW -> LANDSCAPE_CW
+        }
+}
+
+/**
  * Stored in `project.json`.
  */
 @Serializable
@@ -114,6 +161,7 @@ data class ProjectMetadata(
     val id: String = newEntityId(),
     val name: String,
     val targetDevice: TargetDeviceSpec = TargetDeviceSpec(),
+    val orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     val createdAtEpochMs: Long,
     val updatedAtEpochMs: Long,
 )
@@ -134,6 +182,74 @@ data class SlideshowConfig(
         slideOrder.activeSlidesForUpload(maxSlideshowSlots)
 }
 
+const val MIN_GRADIENT_STOPS: Int = 2
+const val MAX_GRADIENT_STOPS: Int = 4
+
+@Serializable
+enum class GradientDirection(
+    val label: String,
+) {
+    VERTICAL("Vertical"),
+    HORIZONTAL("Horizontal"),
+    DIAGONAL_TL_BR("Diagonal ↘"),
+    DIAGONAL_TR_BL("Diagonal ↙"),
+}
+
+/**
+ * Base canvas background for a slide.
+ *
+ * Defaults to [Photo] when [SlideItem.background] is `null` so v1.0 JSON files stay 100% compatible.
+ */
+@Serializable
+sealed interface CanvasBackground {
+    @Serializable
+    data object Photo : CanvasBackground
+
+    @Serializable
+    data class Solid(
+        val colorHex: String = "#FFFFFF",
+    ) : CanvasBackground
+
+    @Serializable
+    data class Gradient(
+        val colorsHex: List<String> = DEFAULT_GRADIENT_COLORS,
+        val direction: GradientDirection = GradientDirection.VERTICAL,
+    ) : CanvasBackground {
+        /**
+         * Returns between [MIN_GRADIENT_STOPS] and [MAX_GRADIENT_STOPS] stops so rendering is always
+         * deterministic even if a JSON payload contains too few or too many entries.
+         */
+        fun clampedColors(): List<String> = clampGradientStops(colorsHex)
+    }
+
+    companion object {
+        val DEFAULT_GRADIENT_COLORS: List<String> = listOf("#FFFF00", "#FF0000")
+
+        /**
+         * Creates a validated [Gradient] with stop count clamped to `2..4`.
+         */
+        fun gradient(
+            colorsHex: List<String>,
+            direction: GradientDirection = GradientDirection.VERTICAL,
+        ): Gradient =
+            Gradient(
+                colorsHex = clampGradientStops(colorsHex),
+                direction = direction,
+            )
+
+        /**
+         * Clamps any stop list into `2..4` hex strings.
+         */
+        fun clampGradientStops(colorsHex: List<String>): List<String> =
+            when {
+                colorsHex.isEmpty() -> DEFAULT_GRADIENT_COLORS
+                colorsHex.size == 1 -> listOf(colorsHex[0], colorsHex[0])
+                colorsHex.size > MAX_GRADIENT_STOPS -> colorsHex.take(MAX_GRADIENT_STOPS)
+                else -> colorsHex
+            }
+    }
+}
+
 /**
  * Stored in `slides/<slide-uuid>.json`.
  */
@@ -149,4 +265,50 @@ data class SlideItem(
     val transform: CropTransform = CropTransform(),
     val adjustments: ImageAdjustments = ImageAdjustments(),
     val textLayers: List<TextLayer> = emptyList(),
-)
+    val imageLayers: List<ImageLayer> = emptyList(),
+    val shapeLayers: List<ShapeLayer> = emptyList(),
+    val background: CanvasBackground? = null,
+) {
+    /**
+     * Effective background, treating legacy `null` values as [CanvasBackground.Photo].
+     */
+    val effectiveBackground: CanvasBackground
+        get() = background ?: CanvasBackground.Photo
+
+    /**
+     * True when this slide uses a photo background rather than a solid/gradient signboard.
+     */
+    val usesPhotoBackground: Boolean
+        get() = effectiveBackground is CanvasBackground.Photo
+
+    /**
+     * True when the slide has any foreground text, image, or shape overlay.
+     */
+    val hasOverlays: Boolean
+        get() = textLayers.isNotEmpty() || imageLayers.isNotEmpty() || shapeLayers.isNotEmpty()
+
+    /**
+     * Next unused `zIndex` for appending a new foreground overlay on top of the stack.
+     */
+    val nextOverlayZIndex: Int
+        get() {
+            val allZ =
+                buildList {
+                    shapeLayers.forEach { add(it.zIndex) }
+                    imageLayers.forEach { add(it.zIndex) }
+                    textLayers.forEach { add(it.zIndex) }
+                }
+            return (allZ.maxOrNull() ?: -1) + 1
+        }
+
+    /**
+     * Returns all foreground overlays sorted back-to-front by [CanvasOverlay.zIndex].
+     * Ties preserve a deterministic default order: shapes, then images, then text.
+     */
+    fun orderedOverlays(): List<CanvasOverlay> =
+        buildList {
+            shapeLayers.forEach { add(CanvasOverlay.Shape(it)) }
+            imageLayers.forEach { add(CanvasOverlay.Image(it)) }
+            textLayers.forEach { add(CanvasOverlay.Text(it)) }
+        }.sortedBy { it.zIndex }
+}

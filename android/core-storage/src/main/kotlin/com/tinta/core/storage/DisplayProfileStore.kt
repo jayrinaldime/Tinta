@@ -101,7 +101,8 @@ class DisplayProfileStore(
         }
 
     /**
-     * Renames an existing display profile to [nickname].
+     * Renames an existing display profile to [nickname]. Passing a blank string clears the custom
+     * local label so the UI reverts to MAC-first display naming.
      * Returns the updated [DisplayProfile], or `null` if no display matches [id].
      */
     fun renameDisplay(
@@ -109,7 +110,6 @@ class DisplayProfileStore(
         nickname: String,
     ): DisplayProfile? {
         val trimmed = nickname.trim()
-        require(trimmed.isNotEmpty()) { "Display nickname must not be blank." }
         return synchronized(lock) {
             updateProfile(id) { it.copy(nickname = trimmed) }
         }

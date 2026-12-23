@@ -5,6 +5,7 @@ import com.tinta.core.model.DEFAULT_MAX_SLIDESHOW_SLOTS
 import com.tinta.core.model.DEFAULT_SWITCH_INTERVAL_SEC
 import com.tinta.core.model.MAX_SWITCH_INTERVAL_SEC
 import com.tinta.core.model.MIN_SWITCH_INTERVAL_SEC
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.SlideItem
 import com.tinta.core.model.SlideshowConfig
 import com.tinta.core.model.activeSlidesForUpload
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.update
  */
 data class SlideshowUiState(
     val activeProjectId: String? = null,
+    val orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     val slides: List<SlideItem> = emptyList(),
     val switchIntervalSec: Int = DEFAULT_SWITCH_INTERVAL_SEC,
     val maxActiveSlots: Int = DEFAULT_MAX_SLIDESHOW_SLOTS,
@@ -110,6 +112,7 @@ class SlideshowViewModel(
         slides: List<SlideItem>,
         slideshow: SlideshowConfig,
         maxActiveSlots: Int = DEFAULT_MAX_SLIDESHOW_SLOTS,
+        orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     ) {
         val clamped = clampSwitchInterval(slideshow.switchIntervalSec)
         val ordered =
@@ -125,11 +128,19 @@ class SlideshowViewModel(
         _uiState.value =
             SlideshowUiState(
                 activeProjectId = projectId,
+                orientation = orientation,
                 slides = ordered,
                 switchIntervalSec = clamped,
                 maxActiveSlots = maxActiveSlots.coerceAtLeast(1),
                 isCustomIntervalSelected = clamped !in SwitchIntervalPresets.presetSeconds,
             )
+    }
+
+    /**
+     * Updates the displayed orientation for queue thumbnails and full-screen preview.
+     */
+    fun setOrientation(orientation: ProjectOrientation) {
+        _uiState.update { it.copy(orientation = orientation) }
     }
 
     /**
@@ -144,6 +155,7 @@ class SlideshowViewModel(
                 slides = loaded.slides,
                 slideshow = loaded.slideshow,
                 maxActiveSlots = loaded.metadata.targetDevice.maxSlideshowSlots,
+                orientation = loaded.metadata.orientation,
             )
         } else {
             val manager = draftManager ?: return
@@ -151,6 +163,7 @@ class SlideshowViewModel(
                 projectId = null,
                 slides = manager.loadDraftSlides(),
                 slideshow = manager.loadDraftSlideshow(),
+                orientation = _uiState.value.orientation,
             )
         }
     }

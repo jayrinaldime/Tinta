@@ -109,8 +109,11 @@ class DisplaysController(
         val existing = displayStore.listDisplays().firstOrNull { it.bleAddress == device.address }
         val resolvedName =
             nickname?.trim()?.takeIf { it.isNotEmpty() }
-                ?: existing?.nickname
-                ?: device.name.ifBlank { "My Display" }
+                ?: existing
+                    ?.nickname
+                    ?.takeIf {
+                        it.isNotBlank() && !it.equals(spec.model, ignoreCase = true)
+                    }.orEmpty()
         val profile =
             DisplayProfile(
                 id = existing?.id ?: newEntityId(),
@@ -128,7 +131,7 @@ class DisplaysController(
                 activeDisplay = profile,
                 isConnecting = false,
                 isConnected = true,
-                statusMessage = "Connected to ${profile.nickname}",
+                statusMessage = "Connected to ${profile.displayIdentity().primaryTitle}",
                 errorMessage = null,
             )
         }
@@ -178,9 +181,7 @@ class DisplaysController(
         displayId: String,
         nickname: String,
     ) {
-        val trimmed = nickname.trim()
-        if (trimmed.isEmpty()) return
-        displayStore.renameDisplay(displayId, trimmed)
+        displayStore.renameDisplay(displayId, nickname.trim())
         refreshFromStore()
     }
 

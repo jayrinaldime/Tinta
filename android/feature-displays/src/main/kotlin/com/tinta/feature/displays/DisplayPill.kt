@@ -28,11 +28,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinta.core.model.DisplayProfile
 
-private val PillSurface = Color(0xFF171A1F)
-private val PillBorder = Color(0xFF2A3038)
-private val StatusGreen = Color(0xFF22C55E)
-private val StatusAmber = Color(0xFFF59E0B)
-private val StatusMuted = Color(0xFF6B7280)
 private val BezelMini = Color(0xFFE8E6DF)
 private val ScreenMini = Color(0xFF2E2931)
 
@@ -49,9 +44,9 @@ fun DisplayPill(
 ) {
     val dotColor =
         when {
-            isConnected -> StatusGreen
-            activeDisplay?.bleAddress != null -> StatusAmber
-            else -> StatusMuted
+            isConnected -> MaterialTheme.colorScheme.tertiary
+            activeDisplay?.bleAddress != null -> MaterialTheme.colorScheme.secondary
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
 
     Row(
@@ -60,8 +55,8 @@ fun DisplayPill(
         modifier =
             modifier
                 .clip(RoundedCornerShape(50))
-                .background(PillSurface)
-                .border(1.dp, PillBorder, RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(50))
                 .clickable(onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
@@ -73,12 +68,12 @@ fun DisplayPill(
                         .size(7.dp)
                         .clip(CircleShape)
                         .background(dotColor)
-                        .border(1.dp, PillSurface, CircleShape),
+                        .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape),
             )
         }
 
         Text(
-            text = activeDisplay?.nickname ?: "No Display",
+            text = activeDisplay?.displayIdentity()?.pillTitle ?: "No Display",
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
@@ -100,6 +95,8 @@ fun DisplayPill(
 
 @Composable
 internal fun MiniatureEInkIcon(modifier: Modifier = Modifier) {
+    val accentDot = MaterialTheme.colorScheme.secondary
+    val borderColor = MaterialTheme.colorScheme.outline
     Canvas(modifier = modifier) {
         val corner = CornerRadius(size.width * 0.18f, size.width * 0.18f)
         drawRoundRect(
@@ -117,12 +114,12 @@ internal fun MiniatureEInkIcon(modifier: Modifier = Modifier) {
         )
         // Tiny accent ink dot in center
         drawCircle(
-            color = StatusAmber,
+            color = accentDot,
             radius = size.width * 0.10f,
             center = Offset(size.width / 2f, topInset + (size.height - topInset - bottomInset) / 2f),
         )
         drawRoundRect(
-            color = PillBorder,
+            color = borderColor,
             cornerRadius = corner,
             style = Stroke(width = 0.8.dp.toPx()),
         )

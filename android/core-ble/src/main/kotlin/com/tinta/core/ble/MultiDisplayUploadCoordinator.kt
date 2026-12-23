@@ -30,6 +30,15 @@ sealed interface UploadPayload {
         val intervalSec: Int,
         val maxSlides: Int = DEFAULT_MAX_SLIDESHOW_SLOTS,
     ) : UploadPayload
+
+    data class ClearDisplay(
+        val whitePackedBytes: ByteArray,
+    ) : UploadPayload {
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is ClearDisplay && whitePackedBytes.contentEquals(other.whitePackedBytes))
+
+        override fun hashCode(): Int = whitePackedBytes.contentHashCode()
+    }
 }
 
 /**
@@ -77,7 +86,7 @@ class MultiDisplayUploadCoordinator(
 
         val incompatible = displays.filterNot { it.spec.isCompatibleWith(projectSpec) }
         if (incompatible.isNotEmpty()) {
-            val names = incompatible.joinToString(", ") { it.nickname }
+            val names = incompatible.joinToString(", ") { it.displayIdentity().primaryTitle }
             val message =
                 "These displays use a different screen size or color mode than this project: $names."
             emit(UploadState.Failed(message))
@@ -90,7 +99,7 @@ class MultiDisplayUploadCoordinator(
 
         val offlineOnly = displays.filter { it.bleAddress.isNullOrBlank() }
         if (offlineOnly.isNotEmpty()) {
-            val names = offlineOnly.joinToString(", ") { it.nickname }
+            val names = offlineOnly.joinToString(", ") { it.displayIdentity().primaryTitle }
             val message = "Connect these displays over Bluetooth before uploading: $names."
             emit(UploadState.Failed(message))
             return MultiDisplayUploadResult(
@@ -108,8 +117,9 @@ class MultiDisplayUploadCoordinator(
 
         for (display in displays) {
             val address = requireNotNull(display.bleAddress)
+            val displayLabel = display.displayIdentity().primaryTitle
             val transport = transportFactory.create()
-            emit(UploadState.Connecting(display.nickname))
+            emit(UploadState.Connecting(displayLabel))
 
             var alreadyDisconnected = false
             try {
@@ -120,7 +130,7 @@ class MultiDisplayUploadCoordinator(
                         is UploadPayload.SingleImage -> {
                             emit(
                                 UploadState.Uploading(
-                                    displayName = display.nickname,
+                                    displayName = displayLabel,
                                     currentSlide = 1,
                                     totalSlides = 1,
                                     fraction = 0f,
@@ -132,7 +142,7 @@ class MultiDisplayUploadCoordinator(
                                     onProgress = { fraction ->
                                         emit(
                                             UploadState.Uploading(
-                                                displayName = display.nickname,
+                                                displayName = displayLabel,
                                                 currentSlide = 1,
                                                 totalSlides = 1,
                                                 fraction = fraction,
@@ -142,7 +152,7 @@ class MultiDisplayUploadCoordinator(
                                     onRefreshing = {
                                         emit(
                                             UploadState.Refreshing(
-                                                displayName = display.nickname,
+                                                displayName = displayLabel,
                                                 currentSlide = 1,
                                                 totalSlides = 1,
                                             ),
@@ -154,7 +164,48 @@ class MultiDisplayUploadCoordinator(
                             withContext(NonCancellable) {
                                 runCatching { transport.disconnect() }
                             }
-                            waitRefreshCountdown(display.nickname, currentSlide = 1, totalSlides = 1)
+                            waitRefreshCountdown(displayLabel, currentSlide = 1, totalSlides = 1)
+                            res
+                        }
+
+                        is UploadPayload.ClearDisplay -> {
+                            protocol.stopSlideshow()
+                            emit(
+                                UploadState.Uploading(
+                                    displayName = displayLabel,
+                                    currentSlide = 1,
+                                    totalSlides = 1,
+                                    fraction = 0f,
+                                ),
+                            )
+                            val res =
+                                protocol.uploadSingleImage(
+                                    packedBytes = payload.whitePackedBytes,
+                                    onProgress = { fraction ->
+                                        emit(
+                                            UploadState.Uploading(
+                                                displayName = displayLabel,
+                                                currentSlide = 1,
+                                                totalSlides = 1,
+                                                fraction = fraction,
+                                            ),
+                                        )
+                                    },
+                                    onRefreshing = {
+                                        emit(
+                                            UploadState.Refreshing(
+                                                displayName = displayLabel,
+                                                currentSlide = 1,
+                                                totalSlides = 1,
+                                            ),
+                                        )
+                                    },
+                                )
+                            alreadyDisconnected = true
+                            withContext(NonCancellable) {
+                                runCatching { transport.disconnect() }
+                            }
+                            waitRefreshCountdown(displayLabel, currentSlide = 1, totalSlides = 1)
                             res
                         }
 
@@ -162,7 +213,7 @@ class MultiDisplayUploadCoordinator(
                             val total = payload.packedSlides.take(payload.maxSlides.coerceAtLeast(0)).size
                             emit(
                                 UploadState.Uploading(
-                                    displayName = display.nickname,
+                                    displayName = displayLabel,
                                     currentSlide = 1,
                                     totalSlides = total,
                                     fraction = 0f,
@@ -176,7 +227,7 @@ class MultiDisplayUploadCoordinator(
                                     onProgress = { currentSlide, totalSlides, fraction ->
                                         emit(
                                             UploadState.Uploading(
-                                                displayName = display.nickname,
+                                                displayName = displayLabel,
                                                 currentSlide = currentSlide,
                                                 totalSlides = totalSlides,
                                                 fraction = fraction,
@@ -186,7 +237,7 @@ class MultiDisplayUploadCoordinator(
                                     onRefreshing = { currentSlide, totalSlides ->
                                         emit(
                                             UploadState.Refreshing(
-                                                displayName = display.nickname,
+                                                displayName = displayLabel,
                                                 currentSlide = currentSlide,
                                                 totalSlides = totalSlides,
                                             ),
@@ -197,7 +248,7 @@ class MultiDisplayUploadCoordinator(
                             withContext(NonCancellable) {
                                 runCatching { transport.disconnect() }
                             }
-                            waitRefreshCountdown(display.nickname, currentSlide = total, totalSlides = total)
+                            waitRefreshCountdown(displayLabel, currentSlide = total, totalSlides = total)
                             res
                         }
                     }
@@ -208,7 +259,7 @@ class MultiDisplayUploadCoordinator(
                 emit(UploadState.Failed("Upload canceled."))
                 throw cancel
             } catch (ex: Exception) {
-                failed.add(display to (ex.message ?: "Could not finish uploading to ${display.nickname}."))
+                failed.add(display to (ex.message ?: "Could not finish uploading to $displayLabel."))
             } finally {
                 if (!alreadyDisconnected) {
                     withContext(NonCancellable) {
@@ -222,7 +273,12 @@ class MultiDisplayUploadCoordinator(
             failed.isEmpty() -> {
                 val summary =
                     if (succeeded.size == 1) {
-                        "Uploaded to ${succeeded.first().nickname}."
+                        val targetLabel = succeeded.first().displayIdentity().primaryTitle
+                        if (payload is UploadPayload.ClearDisplay) {
+                            "Cleared $targetLabel."
+                        } else {
+                            "Uploaded to $targetLabel."
+                        }
                     } else {
                         "Uploaded to all ${succeeded.size} displays."
                     }
@@ -247,7 +303,7 @@ class MultiDisplayUploadCoordinator(
             }
 
             else -> {
-                val failedNames = failed.map { it.first.nickname }
+                val failedNames = failed.map { it.first.displayIdentity().primaryTitle }
                 emit(
                     UploadState.Completed(
                         summary =
@@ -267,17 +323,18 @@ class MultiDisplayUploadCoordinator(
      * Connects to a single display and stops its active slideshow (`AC 21 CA`).
      */
     suspend fun stopSlideshow(display: DisplayProfile) {
+        val displayLabel = display.displayIdentity().primaryTitle
         val address =
             display.bleAddress
-                ?: throw BleProtocolException("Connect ${display.nickname} over Bluetooth first.")
+                ?: throw BleProtocolException("Connect $displayLabel over Bluetooth first.")
         val transport = transportFactory.create()
-        emit(UploadState.Connecting(display.nickname))
+        emit(UploadState.Connecting(displayLabel))
         try {
             transport.connect(address)
             protocolFactory(transport).stopSlideshow()
             emit(
                 UploadState.Completed(
-                    summary = "Stopped slideshow on ${display.nickname}.",
+                    summary = "Stopped slideshow on $displayLabel.",
                     succeededCount = 1,
                 ),
             )
@@ -285,7 +342,7 @@ class MultiDisplayUploadCoordinator(
             emit(UploadState.Failed("Canceled."))
             throw cancel
         } catch (ex: Exception) {
-            emit(UploadState.Failed(ex.message ?: "Could not stop slideshow on ${display.nickname}."))
+            emit(UploadState.Failed(ex.message ?: "Could not stop slideshow on $displayLabel."))
             throw ex
         } finally {
             withContext(NonCancellable) {
@@ -302,33 +359,34 @@ class MultiDisplayUploadCoordinator(
         display: DisplayProfile,
         whitePackedBytes: ByteArray,
     ): InkCardCapabilities {
+        val displayLabel = display.displayIdentity().primaryTitle
         val address =
             display.bleAddress
-                ?: throw BleProtocolException("Connect ${display.nickname} over Bluetooth first.")
+                ?: throw BleProtocolException("Connect $displayLabel over Bluetooth first.")
         val transport = transportFactory.create()
-        emit(UploadState.Connecting(display.nickname))
+        emit(UploadState.Connecting(displayLabel))
         try {
             transport.connect(address)
             val protocol = protocolFactory(transport)
             protocol.stopSlideshow()
-            emit(UploadState.Uploading(displayName = display.nickname, fraction = 0f))
+            emit(UploadState.Uploading(displayName = displayLabel, fraction = 0f))
             val caps =
                 protocol.uploadSingleImage(
                     packedBytes = whitePackedBytes,
                     onProgress = { fraction ->
-                        emit(UploadState.Uploading(displayName = display.nickname, fraction = fraction))
+                        emit(UploadState.Uploading(displayName = displayLabel, fraction = fraction))
                     },
                     onRefreshing = {
-                        emit(UploadState.Refreshing(displayName = display.nickname))
+                        emit(UploadState.Refreshing(displayName = displayLabel))
                     },
                 )
             withContext(NonCancellable) {
                 runCatching { transport.disconnect() }
             }
-            waitRefreshCountdown(display.nickname, currentSlide = 1, totalSlides = 1)
+            waitRefreshCountdown(displayLabel, currentSlide = 1, totalSlides = 1)
             emit(
                 UploadState.Completed(
-                    summary = "Cleared ${display.nickname}.",
+                    summary = "Cleared $displayLabel.",
                     succeededCount = 1,
                 ),
             )
@@ -337,7 +395,7 @@ class MultiDisplayUploadCoordinator(
             emit(UploadState.Failed("Canceled."))
             throw cancel
         } catch (ex: Exception) {
-            emit(UploadState.Failed(ex.message ?: "Could not clear ${display.nickname}."))
+            emit(UploadState.Failed(ex.message ?: "Could not clear $displayLabel."))
             throw ex
         } finally {
             withContext(NonCancellable) {
@@ -353,11 +411,12 @@ class MultiDisplayUploadCoordinator(
         display: DisplayProfile,
         newName: String,
     ) {
+        val displayLabel = display.displayIdentity().primaryTitle
         val address =
             display.bleAddress
-                ?: throw BleProtocolException("Connect ${display.nickname} over Bluetooth first.")
+                ?: throw BleProtocolException("Connect $displayLabel over Bluetooth first.")
         val transport = transportFactory.create()
-        emit(UploadState.Connecting(display.nickname))
+        emit(UploadState.Connecting(displayLabel))
         try {
             transport.connect(address)
             val protocol = protocolFactory(transport)
@@ -374,7 +433,7 @@ class MultiDisplayUploadCoordinator(
             emit(UploadState.Failed("Canceled."))
             throw cancel
         } catch (ex: Exception) {
-            emit(UploadState.Failed(ex.message ?: "Could not rename ${display.nickname}."))
+            emit(UploadState.Failed(ex.message ?: "Could not rename $displayLabel."))
             throw ex
         } finally {
             withContext(NonCancellable) {

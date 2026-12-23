@@ -157,4 +157,237 @@ class ModelValidationTest {
             assertNotEquals("1", id)
         }
     }
+
+    @Test
+    fun canvasBackgroundValidationClampsGradientStopsToTwoThroughFour() {
+        assertEquals(CanvasBackground.DEFAULT_GRADIENT_COLORS, CanvasBackground.clampGradientStops(emptyList()))
+        assertEquals(listOf("#FF0000", "#FF0000"), CanvasBackground.clampGradientStops(listOf("#FF0000")))
+        assertEquals(
+            listOf("#000000", "#FFFFFF"),
+            CanvasBackground.gradient(listOf("#000000", "#FFFFFF")).clampedColors(),
+        )
+        assertEquals(
+            listOf("#FF0000", "#FFFF00", "#00FF00", "#0000FF"),
+            CanvasBackground
+                .gradient(
+                    listOf("#FF0000", "#FFFF00", "#00FF00", "#0000FF", "#000000"),
+                ).clampedColors(),
+        )
+    }
+
+    @Test
+    fun legacyV1SlideAndTextLayerDeserializeWithBackwardCompatibleDefaults() {
+        val legacyJson =
+            """
+            {
+              "schemaVersion": 1,
+              "id": "11111111-1111-4111-8111-111111111111",
+              "label": "Legacy Photo",
+              "sourceFile": "11111111-1111-4111-8111-111111111111.jpg",
+              "thumbFile": "11111111-1111-4111-8111-111111111111.thumb.png",
+              "sourceWidth": 552,
+              "sourceHeight": 768,
+              "textLayers": [
+                {
+                  "id": "22222222-2222-4222-8222-222222222222",
+                  "text": "OLD",
+                  "x": 0.5,
+                  "y": 0.5,
+                  "sizeSp": 36.0,
+                  "rotationDeg": 0.0,
+                  "font": "MEME",
+                  "colorHex": "#FFFFFF",
+                  "style": "OUTLINE"
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val decoded = json.decodeFromString<SlideItem>(legacyJson)
+        assertEquals(null, decoded.background)
+        assertEquals(CanvasBackground.Photo, decoded.effectiveBackground)
+        assertTrue(decoded.usesPhotoBackground)
+        assertEquals(null, decoded.textLayers.first().pillColorHex)
+        assertEquals(null, decoded.textLayers.first().outlineColorHex)
+    }
+
+    @Test
+    fun solidAndGradientSlidesWithCustomPillOutlineColorsRoundTrip() {
+        val slide =
+            SlideItem(
+                label = "Desk Sign",
+                sourceWidth = 552,
+                sourceHeight = 768,
+                background =
+                    CanvasBackground.gradient(
+                        colorsHex = listOf("#FFFF00", "#FF0000", "#0000FF"),
+                        direction = GradientDirection.DIAGONAL_TL_BR,
+                    ),
+                textLayers =
+                    listOf(
+                        TextLayer(
+                            text = "FOCUS",
+                            style = TextBoxStyle.PILL,
+                            colorHex = "#FFFFFF",
+                            pillColorHex = "#0000FF",
+                            outlineColorHex = "#FFFF00",
+                        ),
+                    ),
+            )
+        val encoded = json.encodeToString(slide)
+        val decoded = json.decodeFromString<SlideItem>(encoded)
+        assertEquals(slide, decoded)
+        assertFalse(decoded.usesPhotoBackground)
+        assertEquals("#0000FF", decoded.textLayers.first().pillColorHex)
+        assertEquals("#FFFF00", decoded.textLayers.first().outlineColorHex)
+    }
+
+    @Test
+    fun projectOrientationLogicalDimensionsAndLegacyDeserialization() {
+        val spec = TargetDeviceSpec(width = 552, height = 768)
+        assertEquals(552, spec.logicalWidth(ProjectOrientation.PORTRAIT))
+        assertEquals(768, spec.logicalHeight(ProjectOrientation.PORTRAIT))
+        assertEquals(768, spec.logicalWidth(ProjectOrientation.LANDSCAPE_CW))
+        assertEquals(552, spec.logicalHeight(ProjectOrientation.LANDSCAPE_CW))
+        assertEquals(768, spec.logicalWidth(ProjectOrientation.LANDSCAPE_CCW))
+        assertEquals(552, spec.logicalHeight(ProjectOrientation.LANDSCAPE_CCW))
+        assertEquals(ProjectOrientation.LANDSCAPE_CCW, ProjectOrientation.LANDSCAPE_CW.flippedLandscape())
+        assertEquals(ProjectOrientation.LANDSCAPE_CW, ProjectOrientation.LANDSCAPE_CCW.flippedLandscape())
+
+        val legacyProjectJson =
+            """
+            {
+              "schemaVersion": 1,
+              "id": "33333333-3333-4333-8333-333333333333",
+              "name": "Legacy Portrait",
+              "createdAtEpochMs": 1000,
+              "updatedAtEpochMs": 2000
+            }
+            """.trimIndent()
+        val decoded = json.decodeFromString<ProjectMetadata>(legacyProjectJson)
+        assertEquals(ProjectOrientation.PORTRAIT, decoded.orientation)
+    }
+
+    @Test
+    fun displayIdentityFormatsMacFirstAndCustomLabels() {
+        assertEquals("DD:45:28", lastThreeMacOctets("aa:bb:cc:dd:45:28"))
+        assertEquals("DD:45:28", lastThreeMacOctets("AA-BB-CC-DD-45-28"))
+        assertEquals("CUSTOM", lastThreeMacOctets("custom"))
+
+        // Unnamed BLE display defaults to full MAC + 3-octet pill (no redundant model name)
+        val unnamed =
+            DisplayProfile(
+                id = "1",
+                bleAddress = "aa:bb:cc:dd:45:28",
+                nickname = "",
+            ).displayIdentity()
+        assertFalse(unnamed.hasCustomLabel)
+        assertEquals("AA:BB:CC:DD:45:28", unnamed.primaryTitle)
+        assertEquals("", unnamed.secondarySubtitle)
+        assertEquals("DD:45:28", unnamed.pillTitle)
+
+        // Raw model name copied into nickname is still treated as unnamed
+        val modelOnly =
+            DisplayProfile(
+                id = "2",
+                bleAddress = "AA:BB:CC:DD:45:28",
+                nickname = "inkcard-A0-6",
+            ).displayIdentity()
+        assertFalse(modelOnly.hasCustomLabel)
+        assertEquals("AA:BB:CC:DD:45:28", modelOnly.primaryTitle)
+        assertEquals("DD:45:28", modelOnly.pillTitle)
+
+        // Custom local label becomes primary title and pill title with MAC underneath
+        val custom =
+            DisplayProfile(
+                id = "3",
+                bleAddress = "AA:BB:CC:DD:45:28",
+                nickname = "Meeting Room",
+            ).displayIdentity()
+        assertTrue(custom.hasCustomLabel)
+        assertEquals("Meeting Room", custom.primaryTitle)
+        assertEquals("AA:BB:CC:DD:45:28", custom.secondarySubtitle)
+        assertEquals("Meeting Room", custom.pillTitle)
+
+        // Offline fallback profile keeps its name
+        val offline =
+            DisplayProfile(
+                id = "4",
+                bleAddress = null,
+                nickname = "My E-Ink Display",
+            ).displayIdentity()
+        assertFalse(offline.hasCustomLabel)
+        assertEquals("My E-Ink Display", offline.primaryTitle)
+        assertEquals("Offline profile · 552 × 768", offline.secondarySubtitle)
+        assertEquals("My E-Ink Display", offline.pillTitle)
+    }
+
+    @Test
+    fun imageAndShapeLayersRoundTripAndPreserveUnifiedZIndexOrder() {
+        val img =
+            ImageLayer(
+                assetFileName = "overlay-logo.png",
+                x = 0.25f,
+                y = 0.75f,
+                scale = 0.35f,
+                rotationDeg = 12f,
+                zIndex = 2,
+            )
+        val shape =
+            ShapeLayer(
+                type = ShapeType.ROUNDED_RECT,
+                x = 0.5f,
+                y = 0.5f,
+                widthNorm = 0.6f,
+                heightNorm = 0.3f,
+                rotationDeg = -5f,
+                fillColorHex = "#FFFF00",
+                strokeColorHex = "#000000",
+                strokeWidthDp = 6f,
+                zIndex = 0,
+            )
+        val text =
+            TextLayer(
+                text = "BADGE",
+                zIndex = 1,
+            )
+        val slide =
+            SlideItem(
+                label = "Layered",
+                sourceWidth = 552,
+                sourceHeight = 768,
+                textLayers = listOf(text),
+                imageLayers = listOf(img),
+                shapeLayers = listOf(shape),
+            )
+
+        val encoded = json.encodeToString(slide)
+        val decoded = json.decodeFromString<SlideItem>(encoded)
+        assertEquals(slide, decoded)
+        assertTrue(decoded.hasOverlays)
+        assertEquals(3, decoded.nextOverlayZIndex)
+        assertEquals(
+            listOf(shape.id, text.id, img.id),
+            decoded.orderedOverlays().map { it.id },
+        )
+    }
+
+    @Test
+    fun legacySlideWithoutOverlayArraysDeserializesWithEmptyLists() {
+        val legacyJson =
+            """
+            {
+              "schemaVersion": 1,
+              "id": "44444444-4444-4444-8444-444444444444",
+              "label": "Legacy Slide",
+              "sourceWidth": 552,
+              "sourceHeight": 768
+            }
+            """.trimIndent()
+        val decoded = json.decodeFromString<SlideItem>(legacyJson)
+        assertTrue(decoded.imageLayers.isEmpty())
+        assertTrue(decoded.shapeLayers.isEmpty())
+        assertFalse(decoded.hasOverlays)
+        assertEquals(0, decoded.nextOverlayZIndex)
+    }
 }

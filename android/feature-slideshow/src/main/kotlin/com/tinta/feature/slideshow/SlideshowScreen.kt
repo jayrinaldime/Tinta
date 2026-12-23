@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.SlideItem
 
 /**
@@ -145,6 +146,7 @@ fun SlideshowScreen(
                         slide = slide,
                         slotNumber = index + 1,
                         isActive = true,
+                        orientation = uiState.orientation,
                         thumbnail = thumbnails[slide.id],
                         isDragging = isDragging,
                         dragOffsetX = if (isDragging) dragOffsetX else 0f,
@@ -207,6 +209,7 @@ fun SlideshowScreen(
                             slide = slide,
                             slotNumber = globalIndex + 1,
                             isActive = false,
+                            orientation = uiState.orientation,
                             thumbnail = thumbnails[slide.id],
                             isDragging = isDragging,
                             dragOffsetX = if (isDragging) dragOffsetX else 0f,
@@ -267,7 +270,7 @@ fun SlideshowScreen(
                 )
             }
 
-            // Equal 50/50 Stop & Review & Upload actions
+            // Stop & Review & Upload actions (weighted so "Review & Upload" never truncates)
             item(span = { GridItemSpan(maxLineSpan) }, key = "queue_actions") {
                 Row(
                     modifier =
@@ -279,9 +282,10 @@ fun SlideshowScreen(
                     OutlinedButton(
                         onClick = onStopSlideshow,
                         shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier =
                             Modifier
-                                .weight(1f)
+                                .weight(0.75f)
                                 .height(50.dp),
                     ) {
                         Icon(
@@ -290,12 +294,13 @@ fun SlideshowScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Stop", fontWeight = FontWeight.SemiBold)
+                        Text("Stop", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                     Button(
                         onClick = onReviewAndUpload,
                         enabled = uiState.slides.isNotEmpty(),
                         shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                         colors =
                             ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -303,7 +308,7 @@ fun SlideshowScreen(
                             ),
                         modifier =
                             Modifier
-                                .weight(1f)
+                                .weight(1.45f)
                                 .height(50.dp),
                     ) {
                         Icon(
@@ -312,7 +317,12 @@ fun SlideshowScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Review & Upload", fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(
+                            text = "Review & Upload",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
@@ -325,6 +335,7 @@ fun SlideshowScreen(
             slides = uiState.slides,
             thumbnails = thumbnails,
             initialIndex = fullscreenIdx,
+            orientation = uiState.orientation,
             onDismiss = onCloseFullscreen,
             onEditSlide = { slide ->
                 onCloseFullscreen()
@@ -432,6 +443,7 @@ private fun QueueSlideCard(
     slide: SlideItem,
     slotNumber: Int,
     isActive: Boolean,
+    orientation: ProjectOrientation,
     thumbnail: Bitmap?,
     isDragging: Boolean,
     dragOffsetX: Float,
@@ -486,7 +498,7 @@ private fun QueueSlideCard(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .aspectRatio(552f / 768f)
+                        .aspectRatio(orientation.aspectRatio())
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFFBEC4C6))
                         .clickable(onClick = onTap),
@@ -559,18 +571,9 @@ private fun QueueSlideCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = slide.label,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,

@@ -1,6 +1,8 @@
 package com.tinta.feature.studio
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,13 +32,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.createBitmap
 import androidx.core.graphics.toColorInt
+import com.tinta.core.eink.CanvasBackgroundRenderer
+import com.tinta.core.eink.EInkDitherer
 import com.tinta.core.eink.EInkPalette
+import com.tinta.core.model.DitherAlgorithm
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -63,6 +72,8 @@ fun ColorPickerDialog(
     initialHex: String,
     onDismiss: () -> Unit,
     onColorSelected: (String) -> Unit,
+    title: String = "Text color",
+    onClear: (() -> Unit)? = null,
 ) {
     val initialHsv =
         remember(initialHex) {
@@ -80,17 +91,17 @@ fun ColorPickerDialog(
             val argb = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value))
             "#%06X".format(argb and 0xFFFFFF)
         }
-    val nearestPigmentArgb =
+    val ditheredSwatchBitmap =
         remember(pickedHex) {
-            EInkPalette.mapHexToNearestPigment(pickedHex, simulatePhysical = true)
+            renderDitheredColorSwatch(pickedHex, sizePx = 28)
         }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF171A1F),
+        containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Text(
-                text = "Text color",
+                text = title,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -121,7 +132,7 @@ fun ColorPickerDialog(
                                             if (isSelected) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
-                                                Color(0xFF4B5563)
+                                                MaterialTheme.colorScheme.outline
                                             },
                                         shape = CircleShape,
                                     ).clickable {
@@ -147,39 +158,52 @@ fun ColorPickerDialog(
                     modifier = Modifier.size(180.dp),
                 )
 
-                // Live nearest-pigment preview
+                // Live actual color vs dithered E-Ink preview
                 Row(
                     modifier =
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF0E1013))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "On E-Ink screen",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(nearestPigmentArgb))
-                                    .border(1.dp, Color(0xFF4B5563), CircleShape),
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Chosen → E-Ink",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
                             text = pickedHex,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(width = 36.dp, height = 24.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(pickedHex.toColorInt()))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp)),
+                        )
+                        Image(
+                            bitmap = ditheredSwatchBitmap.asImageBitmap(),
+                            contentDescription = "Dithered E-Ink preview",
+                            contentScale = ContentScale.Crop,
+                            filterQuality = FilterQuality.None,
+                            modifier =
+                                Modifier
+                                    .size(width = 36.dp, height = 24.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp)),
                         )
                     }
                 }
@@ -191,8 +215,15 @@ fun ColorPickerDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onClear != null) {
+                    TextButton(onClick = onClear) {
+                        Text("None")
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
             }
         },
     )
@@ -250,4 +281,21 @@ private fun ColorWheel(
         drawCircle(color = Color.Black, radius = 9.dp.toPx(), center = indicator, style = Stroke(width = 3.dp.toPx()))
         drawCircle(color = Color.White, radius = 8.dp.toPx(), center = indicator, style = Stroke(width = 1.5.dp.toPx()))
     }
+}
+
+private fun renderDitheredColorSwatch(
+    hex: String,
+    sizePx: Int,
+): Bitmap {
+    val src = CanvasBackgroundRenderer.renderSolidArgb(sizePx, sizePx, hex)
+    val indices =
+        EInkDitherer.quantize(
+            argb = src,
+            width = sizePx,
+            height = sizePx,
+            palette = EInkPalette.SRGB_RGB,
+            algorithm = DitherAlgorithm.FLOYD_STEINBERG,
+        )
+    val ditheredArgb = EInkDitherer.indicesToArgb(indices, EInkPalette.CALIBRATED_RGB)
+    return createBitmap(sizePx, sizePx).also { it.setPixels(ditheredArgb, 0, sizePx, 0, 0, sizePx, sizePx) }
 }

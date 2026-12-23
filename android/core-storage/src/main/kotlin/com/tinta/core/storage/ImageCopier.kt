@@ -130,6 +130,50 @@ class ImageCopier(
         }
     }
 
+    /**
+     * Decodes [uri], normalizes orientation, caps the long edge to [maxLongEdgePx], and atomically
+     * writes the resulting PNG to [destinationFile] while preserving alpha transparency (ideal for
+     * logos, QR codes, and stickers).
+     */
+    fun copyOverlayPngFromUri(
+        uri: Uri,
+        destinationFile: File,
+        maxOverlayLongEdgePx: Int = DEFAULT_OVERLAY_MAX_LONG_EDGE_PX,
+    ): CopiedImage {
+        val rotationDegrees = readExifRotation(uri)
+        val bounds = decodeBounds(uri)
+        val sampleSize =
+            ImageDownsampleMath.calculateInSampleSize(
+                width = bounds.first,
+                height = bounds.second,
+                maxLongEdgePx = maxOverlayLongEdgePx,
+            )
+
+        val decoded = decodeSampledBitmap(uri, sampleSize)
+        val transformed = transformBitmap(decoded, rotationDegrees, maxOverlayLongEdgePx)
+
+        try {
+            val bytes =
+                ByteArrayOutputStream().use { stream ->
+                    check(transformed.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                        "Failed to encode overlay image as PNG: $destinationFile"
+                    }
+                    stream.toByteArray()
+                }
+            fileStore.writeBytes(destinationFile, bytes)
+            return CopiedImage(
+                width = transformed.width,
+                height = transformed.height,
+                file = destinationFile,
+            )
+        } finally {
+            if (transformed !== decoded) {
+                decoded.recycle()
+            }
+            transformed.recycle()
+        }
+    }
+
     private fun readExifRotation(uri: Uri): Int =
         runCatching {
             contentResolver.openInputStream(uri)?.use { stream ->
@@ -178,6 +222,7 @@ class ImageCopier(
     private fun transformBitmap(
         source: Bitmap,
         rotationDegrees: Int,
+        maxEdgePx: Int = maxLongEdgePx,
     ): Bitmap {
         val rotatedWidth = if (rotationDegrees == 90 || rotationDegrees == 270) source.height else source.width
         val rotatedHeight = if (rotationDegrees == 90 || rotationDegrees == 270) source.width else source.height
@@ -185,7 +230,7 @@ class ImageCopier(
             ImageDownsampleMath.computeTargetDimensions(
                 width = rotatedWidth,
                 height = rotatedHeight,
-                maxLongEdgePx = maxLongEdgePx,
+                maxLongEdgePx = maxEdgePx,
             )
 
         val needsRotate = rotationDegrees != 0
@@ -205,5 +250,9 @@ class ImageCopier(
         }
 
         return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    }
+
+    companion object {
+        const val DEFAULT_OVERLAY_MAX_LONG_EDGE_PX: Int = 1024
     }
 }

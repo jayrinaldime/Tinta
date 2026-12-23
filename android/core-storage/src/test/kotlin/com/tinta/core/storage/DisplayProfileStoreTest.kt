@@ -79,5 +79,10 @@ class DisplayProfileStoreTest {
 
         assertTrue(reloaded.removeDisplay(wall.id))
         assertEquals(desk.id, reloaded.getActiveDisplay()?.id)
+
+        val cleared = reloaded.renameDisplay(desk.id, "   ")
+        assertEquals("", cleared?.nickname)
+        assertEquals("AA:BB:CC:DD:EE:01", cleared?.displayIdentity()?.primaryTitle)
+        assertEquals("DD:EE:01", cleared?.displayIdentity()?.pillTitle)
     }
 }

@@ -51,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -265,7 +264,7 @@ fun SavedProjectsSheet(
                     colors =
                         ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = Color.White,
+                            contentColor = MaterialTheme.colorScheme.onError,
                         ),
                 ) {
                     Text("Delete")
@@ -316,13 +315,16 @@ private fun SwipeableProjectRow(
                 Icon(
                     imageVector = Icons.Default.Delete,
                     contentDescription = "Delete project",
-                    tint = Color.White,
+                    tint = MaterialTheme.colorScheme.onError,
                 )
             }
         },
     ) {
         val spec = summary.metadata.targetDevice
-        val deviceBadge = "${spec.width} × ${spec.height} · ${spec.colorCount}-Color"
+        val orientation = summary.metadata.orientation
+        val logicalW = spec.logicalWidth(orientation)
+        val logicalH = spec.logicalHeight(orientation)
+        val deviceBadge = "$logicalW × $logicalH · ${orientation.shortLabel}"
         val intervalLabel = SwitchIntervalPresets.formatDurationShort(summary.switchIntervalSec)
         val photoLabel = if (summary.slideCount == 1) "1 photo" else "${summary.slideCount} photos"
 
@@ -396,8 +398,10 @@ private fun SwipeableProjectRow(
                                 contentScale = ContentScale.Crop,
                                 modifier =
                                     Modifier
-                                        .size(width = 40.dp, height = 56.dp)
-                                        .clip(RoundedCornerShape(6.dp)),
+                                        .size(
+                                            width = if (orientation.isLandscape) 56.dp else 40.dp,
+                                            height = if (orientation.isLandscape) 40.dp else 56.dp,
+                                        ).clip(RoundedCornerShape(6.dp)),
                             )
                         }
                     }

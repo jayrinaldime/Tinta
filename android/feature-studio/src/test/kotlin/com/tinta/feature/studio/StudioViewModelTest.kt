@@ -1,12 +1,17 @@
 package com.tinta.feature.studio
 
+import com.tinta.core.model.CanvasBackground
+import com.tinta.core.model.GradientDirection
 import com.tinta.core.model.ProcessingPreset
+import com.tinta.core.model.ProjectOrientation
+import com.tinta.core.model.ShapeType
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextFont
 import com.tinta.core.storage.DraftManager
 import com.tinta.core.storage.ProjectRepository
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -209,6 +214,261 @@ class StudioViewModelTest {
                     .first()
                     .rotationDeg,
                 0.001f,
+            )
+        }
+
+    @Test
+    fun focusedBackgroundModeTransitionsAndGradientStopEditing() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val vm = StudioViewModel(repo, drafts)
+
+            // Start a gradient signboard without any photo
+            vm.startWithBackground(CanvasBackground.Gradient(), enterBackgroundEditor = true)
+            assertTrue(vm.uiState.value.isEditingBackground)
+            assertTrue(vm.uiState.value.isFocusedMode)
+
+            // Add stops up to 4 max, change direction, and update stop color
+            vm.addGradientStop("#00FF00")
+            vm.addGradientStop("#0000FF")
+            vm.addGradientStop("#000000") // Ignored beyond max 4
+            val grad =
+                vm.uiState.value.slide!!
+                    .effectiveBackground as CanvasBackground.Gradient
+            assertEquals(4, grad.clampedColors().size)
+
+            vm.setGradientDirection(GradientDirection.HORIZONTAL)
+            vm.updateGradientStopColor(1, "#FFFFFF")
+            vm.removeGradientStop(3)
+            val updatedGrad =
+                vm.uiState.value.slide!!
+                    .effectiveBackground as CanvasBackground.Gradient
+            assertEquals(3, updatedGrad.clampedColors().size)
+            assertEquals("#FFFFFF", updatedGrad.clampedColors()[1])
+            assertEquals(GradientDirection.HORIZONTAL, updatedGrad.direction)
+
+            // Done exits background mode
+            vm.exitBackgroundMode()
+            assertFalse(vm.uiState.value.isEditingBackground)
+            assertFalse(vm.uiState.value.isFocusedMode)
+
+            // Selecting a text layer exits background mode into text editing mode
+            vm.enterBackgroundMode()
+            assertTrue(vm.uiState.value.isEditingBackground)
+            val layer = vm.addTextLayer("OPEN")
+            assertFalse(vm.uiState.value.isEditingBackground)
+            assertEquals(layer.id, vm.uiState.value.selectedTextLayerId)
+        }
+
+    @Test
+    fun newCanvasProtectsUnsavedAndSlideshowWork() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val vm = StudioViewModel(repo, drafts)
+
+            // 1. Blank canvas resets immediately without confirmation
+            assertEquals(
+                NewCanvasOutcome.RESET_IMMEDIATELY,
+                vm.requestNewCanvas(isCurrentSlideInSlideshow = false),
+            )
+            assertFalse(vm.uiState.value.showNewCanvasConfirmDialog)
+
+            // 2. Non-blank unsaved canvas triggers confirmation dialog
+            vm.startWithBackground(CanvasBackground.Solid("#FFFF00"), enterBackgroundEditor = false)
+            assertEquals(
+                NewCanvasOutcome.CONFIRMATION_REQUIRED,
+                vm.requestNewCanvas(isCurrentSlideInSlideshow = false),
+            )
+            assertTrue(vm.uiState.value.showNewCanvasConfirmDialog)
+
+            vm.dismissNewCanvasConfirmDialog()
+            assertFalse(vm.uiState.value.showNewCanvasConfirmDialog)
+            assertNotNull(vm.uiState.value.slide)
+
+            // Discard & New clears canvas
+            vm.requestNewCanvas(isCurrentSlideInSlideshow = false)
+            vm.confirmDiscardAndNew()
+            assertNull(vm.uiState.value.slide)
+            assertFalse(vm.uiState.value.showNewCanvasConfirmDialog)
+
+            // 3. Existing slideshow slide auto-saves and resets immediately
+            val slide = vm.startWithBackground(CanvasBackground.Solid("#FFFFFF"), enterBackgroundEditor = false)
+            assertEquals(
+                NewCanvasOutcome.RESET_IMMEDIATELY,
+                vm.requestNewCanvas(isCurrentSlideInSlideshow = true),
+            )
+            assertNull(vm.uiState.value.slide)
+            assertTrue(drafts.loadDraftSlides().any { it.id == slide.id })
+        }
+
+    @Test
+    fun textDoneDeselectsWithoutDeletingAndCustomPillOutlineColorsPersist() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val vm = StudioViewModel(repo, drafts)
+            vm.startWithNewPhoto(label = "Card", sourceWidth = 552, sourceHeight = 768)
+
+            val layer = vm.addTextLayer("HELLO")
+            vm.setTextLayerStyle(layer.id, TextBoxStyle.PILL)
+            vm.setTextLayerPillColorHex(layer.id, "#0000FF")
+            vm.setTextLayerOutlineColorHex(layer.id, "#FFFF00")
+
+            // Done deselects while preserving the layer
+            vm.doneEditingText()
+            assertNull(vm.uiState.value.selectedTextLayerId)
+            val saved =
+                vm.uiState.value.slide!!
+                    .textLayers
+                    .single()
+            assertEquals("#0000FF", saved.pillColorHex)
+            assertEquals("#FFFF00", saved.outlineColorHex)
+
+            // Photo pan/zoom leaves all text layer coordinates and sizes untouched
+            vm.applyTransformDelta(scaleFactor = 1.8f, panDx = 0.25f, panDy = -0.15f)
+            val afterPan =
+                vm.uiState.value.slide!!
+                    .textLayers
+                    .single()
+            assertEquals(saved.x, afterPan.x, 0.0001f)
+            assertEquals(saved.y, afterPan.y, 0.0001f)
+            assertEquals(saved.sizeSp, afterPan.sizeSp, 0.0001f)
+
+            // Delete removes the layer
+            vm.deleteTextLayer(layer.id)
+            assertTrue(
+                vm.uiState.value.slide!!
+                    .textLayers
+                    .isEmpty(),
+            )
+        }
+
+    @Test
+    fun togglingProjectOrientationPersistsToProjectJson() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val project = repo.createProject("Lobby Sign")
+            val vm = StudioViewModel(repo, drafts)
+            vm.setActiveProjectId(project.id, orientation = project.orientation)
+            assertEquals(ProjectOrientation.PORTRAIT, vm.uiState.value.orientation)
+
+            vm.toggleOrientation()
+            assertEquals(ProjectOrientation.LANDSCAPE_CW, vm.uiState.value.orientation)
+            assertEquals(ProjectOrientation.LANDSCAPE_CW, repo.loadProject(project.id)?.metadata?.orientation)
+
+            vm.flipLandscapeDirection()
+            assertEquals(ProjectOrientation.LANDSCAPE_CCW, vm.uiState.value.orientation)
+            assertEquals(ProjectOrientation.LANDSCAPE_CCW, repo.loadProject(project.id)?.metadata?.orientation)
+
+            vm.toggleOrientation()
+            assertEquals(ProjectOrientation.PORTRAIT, vm.uiState.value.orientation)
+            assertEquals(ProjectOrientation.PORTRAIT, repo.loadProject(project.id)?.metadata?.orientation)
+        }
+
+    @Test
+    fun imageAndShapeOverlaysSupportSelectionTransformsColorsReorderingAndDelete() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val project = repo.createProject("Poster")
+            val vm = StudioViewModel(repo, drafts)
+            vm.setActiveProjectId(project.id)
+            vm.startWithBackground(CanvasBackground.Solid("#FFFFFF"), enterBackgroundEditor = false)
+
+            // Add shape (z=0), image overlay (z=1), and text (z=2)
+            val shape = vm.addShapeLayer(ShapeType.ROUNDED_RECT)
+            assertEquals(shape.id, vm.uiState.value.selectedShapeLayerId)
+            assertTrue(vm.uiState.value.isFocusedMode)
+
+            vm.setShapeFillColorHex(shape.id, "#FF0000")
+            vm.setShapeStrokeColorHex(shape.id, null)
+            vm.setShapeStrokeWidthDp(shape.id, 10f)
+            vm.moveShapeLayer(shape.id, 0.1f, -0.05f)
+            vm.scaleShapeLayer(shape.id, 1.2f)
+            vm.rotateShapeLayer(shape.id, 3f) // Snaps to 0°
+            assertEquals(
+                0f,
+                vm.uiState.value.selectedShapeLayer!!
+                    .rotationDeg,
+                0.001f,
+            )
+
+            val img = vm.addImageLayer("overlay-logo.png")
+            assertEquals(img.id, vm.uiState.value.selectedImageLayerId)
+            assertNull(vm.uiState.value.selectedShapeLayerId)
+
+            val text = vm.addTextLayer("SALE")
+            assertEquals(text.id, vm.uiState.value.selectedTextLayerId)
+            assertNull(vm.uiState.value.selectedImageLayerId)
+
+            // Unified z-order: shape(0), img(1), text(2) -> bring shape forward twice -> img(0), text(1), shape(2)
+            vm.bringOverlayForward(shape.id)
+            vm.bringOverlayForward(shape.id)
+            assertEquals(
+                listOf(img.id, text.id, shape.id),
+                vm.uiState.value.slide!!
+                    .orderedOverlays()
+                    .map { it.id },
+            )
+
+            vm.sendOverlayBackward(shape.id)
+            assertEquals(
+                listOf(img.id, shape.id, text.id),
+                vm.uiState.value.slide!!
+                    .orderedOverlays()
+                    .map { it.id },
+            )
+
+            // Transform image overlay and verify background stays intact
+            vm.moveImageLayer(img.id, -0.1f, 0.2f)
+            vm.scaleImageLayer(img.id, 1.5f)
+            vm.rotateImageLayer(img.id, 25f)
+            val movedImg =
+                vm.uiState.value.slide!!
+                    .imageLayers
+                    .single()
+            assertEquals(0.4f, movedImg.x, 0.001f)
+            assertEquals(0.7f, movedImg.y, 0.001f)
+            assertEquals(0.6f, movedImg.scale, 0.001f)
+            assertEquals(25f, movedImg.rotationDeg, 0.001f)
+
+            vm.resetImageLayerTransform(img.id)
+            val resetImg =
+                vm.uiState.value.slide!!
+                    .imageLayers
+                    .single()
+            assertEquals(0.4f, resetImg.scale, 0.001f)
+            assertEquals(0f, resetImg.rotationDeg, 0.001f)
+
+            // Done exits focused mode without deleting overlays
+            vm.doneEditingText()
+            assertFalse(vm.uiState.value.isFocusedMode)
+            assertEquals(
+                1,
+                vm.uiState.value.slide!!
+                    .imageLayers.size,
+            )
+            assertEquals(
+                1,
+                vm.uiState.value.slide!!
+                    .shapeLayers.size,
+            )
+
+            // Delete overlays keeps background intact
+            assertEquals("overlay-logo.png", vm.deleteImageLayer(img.id))
+            vm.deleteShapeLayer(shape.id)
+            assertTrue(
+                vm.uiState.value.slide!!
+                    .imageLayers
+                    .isEmpty(),
+            )
+            assertTrue(
+                vm.uiState.value.slide!!
+                    .shapeLayers
+                    .isEmpty(),
+            )
+            assertEquals(
+                CanvasBackground.Solid("#FFFFFF"),
+                vm.uiState.value.slide!!
+                    .effectiveBackground,
             )
         }
 }
