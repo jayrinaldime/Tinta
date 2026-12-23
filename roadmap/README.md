@@ -33,6 +33,6 @@ Post-v1.0 feature roadmap captured from real-world daily usage feedback and fina
 | Epic | Focus | Primary Modules | Status |
 | --- | --- | --- | --- |
 | [Epic 07](../epics/epic-07-pastel-paper-theme/README.md) | Warm Paper & Pastel Ink Light Theme Refresh (plus System / Light / Dark mode switcher) | `:app`, `:feature-studio`, `:feature-slideshow`, `:feature-displays` | ✅ Done |
-| [Epic 08](../epics/epic-08-signboard-studio-and-text-ux/README.md) | Signboard Studio (Solid & 2–4 Stop Gradients), Safe New Canvas, Text `Done`/Delete UX & Custom Pill/Outline Colors | `:core-model`, `:core-eink`, `:core-storage`, `:feature-studio` | 📋 Planned |
+| [Epic 08](../epics/epic-08-signboard-studio-and-text-ux/README.md) | Signboard Studio (Solid & 2–4 Stop Gradients), Safe New Canvas, Text `Done`/Delete UX, Custom Pill/Outline Colors & Floyd-Steinberg Dither Fix | `:core-model`, `:core-eink`, `:core-storage`, `:feature-studio` | ✅ Done |
 | [Epic 09](../epics/epic-09-landscape-mode-and-display-identity/README.md) | Per-Project Landscape Mode, MAC-First Display Identity & Streamlined Active-Target Review & Upload | `:core-model`, `:core-eink`, `:core-storage`, `:feature-studio`, `:feature-slideshow`, `:feature-displays`, `:app` | 📋 Planned |
 | [Epic 10](../epics/epic-10-design-image-overlays/README.md) | Foreground Design Overlays — Image Overlays (Logos/Stickers/QR) & Basic Shapes (Fill + Border/Line Color) | `:core-model`, `:core-eink`, `:core-storage`, `:feature-studio` | 📋 Planned |
