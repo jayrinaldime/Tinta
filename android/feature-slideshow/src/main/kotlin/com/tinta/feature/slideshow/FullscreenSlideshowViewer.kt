@@ -24,6 +24,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Pause
@@ -266,7 +268,7 @@ fun FullscreenSlideshowViewer(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Controls row: ← Prev | Auto-Play / Pause | Next →
+            // Controls row: ← | Auto-Play / Pause | →
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -281,7 +283,11 @@ fun FullscreenSlideshowViewer(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("← Prev")
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Previous",
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
 
                 Button(
@@ -307,11 +313,9 @@ fun FullscreenSlideshowViewer(
                 ) {
                     Icon(
                         imageVector = if (isAutoPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                        contentDescription = if (isAutoPlaying) "Pause" else "Auto-Play",
+                        modifier = Modifier.size(20.dp),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (isAutoPlaying) "Pause" else "Auto-Play")
                 }
 
                 OutlinedButton(
@@ -323,7 +327,11 @@ fun FullscreenSlideshowViewer(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Next →")
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = "Next",
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }

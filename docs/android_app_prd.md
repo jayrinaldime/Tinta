@@ -69,12 +69,12 @@ The current Python CLI scripts (`scripts/upload_image.py`, `scripts/carousel.py`
    - **New** immediately creates a fresh project named **`Untitled`** without prompting for a name (it can be renamed anytime from its card).
 2. **Build & Manage Queue (Unlimited Photos · First 6 Upload):**
    - From Studio, tapping **+ Slideshow** adds the current cropped & dithered photo into the project's queue — **no hard limit** on how many photos a project can store.
-   - Visual `2 × 3` gallery grid showing exact dithered thumbnails and order numbers (`01`, `02`, ...):
+   - Visual `2 × 3` gallery grid showing exact dithered thumbnails and order numbers (`01`, `02`, ...) with clean cards (no redundant `Signboard`/`Artwork` label text under thumbnails):
      - **Press-and-Hold Drag to Reorder:** Long-press any photo card (with subtle haptic feedback and lift animation) and drag it directly to any position in the queue — including dragging a Standby photo (`07+`) right into the active top 6 (`01`–`06`), with no left/right arrow clutter.
      - **Slots `01`–`06` (Active):** Highlighted with an active badge — these are the 6 photos that will be uploaded to the display.
      - **Slots `07+` (Standby):** Shown below a clear *"Standby · Drag into top 6 to upload"* divider so the user can keep extra photos in the project and effortlessly swap which 6 are displayed.
-   - **Re-Edit Any Slide Non-Destructively:** Tap **Edit** on any slide card (or inside Full-Screen Preview) to load that slide right back into **Studio** with its original photo, crop, dithering settings, and editable text layers intact—changes auto-save straight back to that slide's JSON.
-   - **Full-Screen Preview:** Tap **Full Screen** (or tap any photo in the grid) to view the slideshow full-screen inside the app — swipe left/right or toggle **Auto-Play / Pause** to preview the rotation before uploading.
+   - **Re-Edit Any Slide Non-Destructively:** Tap the right-aligned **Edit** button on any slide card (or inside Full-Screen Preview) to load that slide right back into **Studio** with its original photo, crop, dithering settings, and editable text layers intact—changes auto-save straight back to that slide's JSON.
+   - **Full-Screen Preview:** Tap **Full Screen** (or tap any photo in the grid) to view the slideshow full-screen inside the app — swipe left/right or use the icon-only bottom controls (previous, auto-play/pause, next) to preview the rotation before uploading.
 3. **Switch Interval ("Switch Every"):**
    - Quick chips (`3 × 2` grid): `30s`, `5m`, `30m`, `1h`, `2h`, and **Custom**.
    - **Custom Picker:** Lets the user enter exact hours, minutes, and seconds, validated against hardware limits (**min `30s`**, **max `18h 12m 15s`** / `65,535s`, `uint16` BE).
