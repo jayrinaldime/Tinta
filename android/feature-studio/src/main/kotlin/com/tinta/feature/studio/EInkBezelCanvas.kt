@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,9 +66,10 @@ import com.tinta.core.model.TextLayer
 import kotlin.math.roundToInt
 
 private val BezelPaper = Color(0xFFE8E6DF)
+private val BezelOuterBorder = Color(0xFFCFC8B8)
 private val BezelInnerBorder = Color(0xFFC9C5BA)
 private val EmptyScreenBg = Color(0xFFDDDBD2)
-private val SelectionAmber = Color(0xFFF59E0B)
+private val BezelShadowColor = Color(0x331C2327)
 
 /**
  * Tactile `552:768` physical E-Ink hardware bezel with direct multi-touch photo framing
@@ -108,10 +110,14 @@ fun EInkBezelCanvas(
     Box(
         modifier =
             modifier
-                .shadow(elevation = 14.dp, shape = RoundedCornerShape(18.dp))
-                .clip(RoundedCornerShape(18.dp))
+                .shadow(
+                    elevation = 16.dp,
+                    shape = RoundedCornerShape(18.dp),
+                    ambientColor = BezelShadowColor,
+                    spotColor = BezelShadowColor,
+                ).clip(RoundedCornerShape(18.dp))
                 .background(BezelPaper)
-                .border(1.dp, Color(0xFFD2CEC3), RoundedCornerShape(18.dp))
+                .border(1.dp, BezelOuterBorder, RoundedCornerShape(18.dp))
                 .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 20.dp),
     ) {
         BoxWithConstraints(
@@ -336,7 +342,7 @@ private fun SelectedTextOverlayHandle(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .border(1.5.dp, SelectionAmber, RoundedCornerShape(8.dp))
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
                     .background(
                         if (layer.style == TextBoxStyle.PILL) {
                             Color.Black.copy(alpha = 0.16f)
@@ -355,8 +361,8 @@ private fun SelectedTextOverlayHandle(
                     .offset(x = 12.dp, y = (-12).dp)
                     .size(28.dp)
                     .clip(CircleShape)
-                    .background(SelectionAmber)
-                    .border(1.5.dp, Color(0xFF0E1013), CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
                     .pointerInput(layer.id) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
@@ -368,7 +374,7 @@ private fun SelectedTextOverlayHandle(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.RotateRight,
                 contentDescription = "Rotate text",
-                tint = Color(0xFF14110B),
+                tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(16.dp),
             )
         }

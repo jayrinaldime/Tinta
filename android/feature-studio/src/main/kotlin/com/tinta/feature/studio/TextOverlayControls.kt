@@ -61,8 +61,8 @@ fun TextOverlayControls(
             modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF171A1F))
-                .border(1.dp, Color(0xFF2A3038), RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                 .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -87,7 +87,7 @@ fun TextOverlayControls(
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(previewColor)
-                        .border(2.dp, Color(0xFF9CA3AF), CircleShape)
+                        .border(2.dp, MaterialTheme.colorScheme.outline, CircleShape)
                         .clickable { showColorPicker = true },
             )
             IconButton(

@@ -53,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -63,10 +62,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinta.core.ble.DiscoveredBleDevice
 import com.tinta.core.model.DisplayProfile
-
-private val SheetCardBg = Color(0xFF171A1F)
-private val SheetCardBorder = Color(0xFF2A3038)
-private val ConnectedDot = Color(0xFF22C55E)
 
 /**
  * Top-right Displays bottom sheet featuring the connected display hero card, saved & nearby
@@ -109,7 +104,7 @@ fun DisplaysBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF12151A),
+        containerColor = MaterialTheme.colorScheme.background,
     ) {
         CompositionLocalProvider(LocalOverscrollFactory provides null) {
             LazyColumn(
@@ -223,7 +218,7 @@ fun DisplaysBottomSheet(
                                     Icon(
                                         imageVector = Icons.Rounded.Delete,
                                         contentDescription = "Remove ${saved.nickname}",
-                                        tint = Color.White,
+                                        tint = MaterialTheme.colorScheme.onError,
                                     )
                                 }
                             },
@@ -233,10 +228,14 @@ fun DisplaysBottomSheet(
                                     Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(SheetCardBg)
+                                        .background(MaterialTheme.colorScheme.surface)
                                         .border(
                                             1.dp,
-                                            if (isActive) MaterialTheme.colorScheme.primary else SheetCardBorder,
+                                            if (isActive) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outline
+                                            },
                                             RoundedCornerShape(14.dp),
                                         ).clickable { onSelectSavedDisplay(saved) }
                                         .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -337,7 +336,7 @@ fun DisplaysBottomSheet(
                     colors =
                         ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = Color.White,
+                            contentColor = MaterialTheme.colorScheme.onError,
                         ),
                 ) {
                     Text("Remove")
@@ -404,8 +403,8 @@ private fun ActiveDisplayHeroCard(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
-                .background(SheetCardBg)
-                .border(1.dp, SheetCardBorder, RoundedCornerShape(18.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
                 .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -434,7 +433,13 @@ private fun ActiveDisplayHeroCard(
                                 Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(if (isConnected) ConnectedDot else Color(0xFFF59E0B)),
+                                    .background(
+                                        if (isConnected) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.secondary
+                                        },
+                                    ),
                         )
                         Text(
                             text = display.nickname,
@@ -547,7 +552,7 @@ private fun StatChip(
         modifier =
             modifier
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF21262D))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Text(

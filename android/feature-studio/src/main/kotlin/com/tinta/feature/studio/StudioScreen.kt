@@ -3,6 +3,7 @@ package com.tinta.feature.studio
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,7 +42,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -127,12 +127,14 @@ fun StudioScreen(
         }
 
         // Framing toolbar: Photo, Aa, 90°, Reset, Compare
+        val disabledIconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
         Row(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF171A1F))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
@@ -148,21 +150,21 @@ fun StudioScreen(
                 Icon(
                     imageVector = Icons.Rounded.TextFields,
                     contentDescription = "Add text",
-                    tint = if (hasPhoto) MaterialTheme.colorScheme.onSurface else Color(0xFF4B5563),
+                    tint = if (hasPhoto) MaterialTheme.colorScheme.onSurface else disabledIconTint,
                 )
             }
             IconButton(onClick = onRotate90, enabled = hasPhoto) {
                 Icon(
                     imageVector = Icons.Rounded.Rotate90DegreesCw,
                     contentDescription = "Rotate 90 degrees",
-                    tint = if (hasPhoto) MaterialTheme.colorScheme.onSurface else Color(0xFF4B5563),
+                    tint = if (hasPhoto) MaterialTheme.colorScheme.onSurface else disabledIconTint,
                 )
             }
             IconButton(onClick = onResetTransform, enabled = hasPhoto) {
                 Icon(
                     imageVector = Icons.Rounded.RestartAlt,
                     contentDescription = "Reset framing",
-                    tint = if (hasPhoto) MaterialTheme.colorScheme.onSurface else Color(0xFF4B5563),
+                    tint = if (hasPhoto) MaterialTheme.colorScheme.onSurface else disabledIconTint,
                 )
             }
             IconButton(onClick = onToggleCompareOriginal, enabled = hasPhoto) {
@@ -171,7 +173,7 @@ fun StudioScreen(
                     contentDescription = if (uiState.showOriginal) "Show dithered" else "Show original",
                     tint =
                         when {
-                            !hasPhoto -> Color(0xFF4B5563)
+                            !hasPhoto -> disabledIconTint
                             uiState.showOriginal -> MaterialTheme.colorScheme.primary
                             else -> MaterialTheme.colorScheme.onSurface
                         },
@@ -230,7 +232,8 @@ fun StudioScreen(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF171A1F)),
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp)),
                 ) {
                     Row(
                         modifier =

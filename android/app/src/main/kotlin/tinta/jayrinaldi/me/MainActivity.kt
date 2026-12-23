@@ -8,12 +8,15 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -35,6 +38,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -110,9 +114,11 @@ import tinta.jayrinaldi.me.ui.SavedProjectsSheet
 import tinta.jayrinaldi.me.ui.SplashOverlay
 import tinta.jayrinaldi.me.ui.TintaBottomNavBar
 import tinta.jayrinaldi.me.ui.TintaTab
+import tinta.jayrinaldi.me.ui.theme.ThemeMode
 import tinta.jayrinaldi.me.ui.theme.TintaTheme
 import java.io.File
 import java.io.FileOutputStream
+import android.graphics.Color as AndroidColor
 
 private enum class UploadMode {
     SINGLE_STUDIO,
@@ -124,13 +130,42 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+        )
         handleIncomingIntent(intent)
         setContent {
-            TintaTheme {
+            val prefs = remember { getSharedPreferences("tinta_prefs", Context.MODE_PRIVATE) }
+            var themeMode by
+                remember {
+                    mutableStateOf(ThemeMode.fromStorageKey(prefs.getString("theme_mode", null)))
+                }
+            val useDark =
+                when (themeMode) {
+                    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                    ThemeMode.LIGHT -> false
+                    ThemeMode.DARK -> true
+                }
+            SideEffect {
+                val barStyle =
+                    if (useDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            }
+            TintaTheme(themeMode = themeMode) {
                 val shareRequest by pendingShareRequest.collectAsState()
                 TintaAppShell(
                     pendingShare = shareRequest,
                     onShareHandled = { pendingShareRequest.value = null },
+                    themeMode = themeMode,
+                    onSelectThemeMode = { next ->
+                        themeMode = next
+                        prefs.edit().putString("theme_mode", next.storageKey).apply()
+                    },
                 )
             }
         }
@@ -152,6 +187,8 @@ class MainActivity : ComponentActivity() {
 private fun TintaAppShell(
     pendingShare: IncomingShareRequest?,
     onShareHandled: () -> Unit,
+    themeMode: ThemeMode,
+    onSelectThemeMode: (ThemeMode) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1000,6 +1037,8 @@ private fun TintaAppShell(
                     projectThumbStrips = projectThumbStrips,
                     activeProjectId = studioState.activeProjectId,
                     hasUnsavedUnnamedDraft = draftManager.hasUnsavedUnnamedWork(),
+                    themeMode = themeMode,
+                    onSelectThemeMode = onSelectThemeMode,
                     onDismiss = { showProjectsSheet = false },
                     onCreateNewProject = { name ->
                         guardUnnamedDraft {

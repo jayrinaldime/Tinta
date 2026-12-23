@@ -38,15 +38,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinta.core.ble.DiscoveredBleDevice
-
-private val CardBg = Color(0xFF171A1F)
-private val CardBorder = Color(0xFF2A3038)
 
 /**
  * First-run "Find Your Display" screen shown only when no display has been saved locally.
@@ -78,8 +74,8 @@ fun FirstRunDisplayScreen(
                 Modifier
                     .size(72.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(CardBg)
-                    .border(1.dp, CardBorder, RoundedCornerShape(20.dp)),
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (uiState.isScanning || uiState.isConnecting) {
@@ -236,8 +232,8 @@ internal fun DiscoveredDisplayRow(
             modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(CardBg)
-                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
                 .clickable(enabled = enabled, onClick = onClick)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -87,7 +87,7 @@ fun ColorPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF171A1F),
+        containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Text(
                 text = "Text color",
@@ -121,7 +121,7 @@ fun ColorPickerDialog(
                                             if (isSelected) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
-                                                Color(0xFF4B5563)
+                                                MaterialTheme.colorScheme.outline
                                             },
                                         shape = CircleShape,
                                     ).clickable {
@@ -153,7 +153,7 @@ fun ColorPickerDialog(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF0E1013))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -173,7 +173,7 @@ fun ColorPickerDialog(
                                     .size(22.dp)
                                     .clip(CircleShape)
                                     .background(Color(nearestPigmentArgb))
-                                    .border(1.dp, Color(0xFF4B5563), CircleShape),
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
                         )
                         Text(
                             text = pickedHex,
