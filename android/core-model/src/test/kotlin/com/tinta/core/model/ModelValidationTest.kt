@@ -321,4 +321,73 @@ class ModelValidationTest {
         assertEquals("Offline profile · 552 × 768", offline.secondarySubtitle)
         assertEquals("My E-Ink Display", offline.pillTitle)
     }
+
+    @Test
+    fun imageAndShapeLayersRoundTripAndPreserveUnifiedZIndexOrder() {
+        val img =
+            ImageLayer(
+                assetFileName = "overlay-logo.png",
+                x = 0.25f,
+                y = 0.75f,
+                scale = 0.35f,
+                rotationDeg = 12f,
+                zIndex = 2,
+            )
+        val shape =
+            ShapeLayer(
+                type = ShapeType.ROUNDED_RECT,
+                x = 0.5f,
+                y = 0.5f,
+                widthNorm = 0.6f,
+                heightNorm = 0.3f,
+                rotationDeg = -5f,
+                fillColorHex = "#FFFF00",
+                strokeColorHex = "#000000",
+                strokeWidthDp = 6f,
+                zIndex = 0,
+            )
+        val text =
+            TextLayer(
+                text = "BADGE",
+                zIndex = 1,
+            )
+        val slide =
+            SlideItem(
+                label = "Layered",
+                sourceWidth = 552,
+                sourceHeight = 768,
+                textLayers = listOf(text),
+                imageLayers = listOf(img),
+                shapeLayers = listOf(shape),
+            )
+
+        val encoded = json.encodeToString(slide)
+        val decoded = json.decodeFromString<SlideItem>(encoded)
+        assertEquals(slide, decoded)
+        assertTrue(decoded.hasOverlays)
+        assertEquals(3, decoded.nextOverlayZIndex)
+        assertEquals(
+            listOf(shape.id, text.id, img.id),
+            decoded.orderedOverlays().map { it.id },
+        )
+    }
+
+    @Test
+    fun legacySlideWithoutOverlayArraysDeserializesWithEmptyLists() {
+        val legacyJson =
+            """
+            {
+              "schemaVersion": 1,
+              "id": "44444444-4444-4444-8444-444444444444",
+              "label": "Legacy Slide",
+              "sourceWidth": 552,
+              "sourceHeight": 768
+            }
+            """.trimIndent()
+        val decoded = json.decodeFromString<SlideItem>(legacyJson)
+        assertTrue(decoded.imageLayers.isEmpty())
+        assertTrue(decoded.shapeLayers.isEmpty())
+        assertFalse(decoded.hasOverlays)
+        assertEquals(0, decoded.nextOverlayZIndex)
+    }
 }

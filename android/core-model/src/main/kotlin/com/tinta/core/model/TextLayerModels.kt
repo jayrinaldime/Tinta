@@ -38,4 +38,5 @@ data class TextLayer(
     val style: TextBoxStyle = TextBoxStyle.OUTLINE,
     val pillColorHex: String? = null,
     val outlineColorHex: String? = null,
+    val zIndex: Int = 0,
 )

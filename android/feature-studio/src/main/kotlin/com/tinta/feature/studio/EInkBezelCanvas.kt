@@ -66,10 +66,17 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinta.core.eink.EInkPalette
+import com.tinta.core.model.CanvasOverlay
+import com.tinta.core.model.ImageLayer
 import com.tinta.core.model.ProjectOrientation
+import com.tinta.core.model.ShapeLayer
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextLayer
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private val BezelPaper = Color(0xFFE8E6DF)
 private val BezelOuterBorder = Color(0xFFCFC8B8)
@@ -91,6 +98,11 @@ fun EInkBezelCanvas(
     orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     textLayers: List<TextLayer>,
     selectedTextLayerId: String?,
+    imageLayers: List<ImageLayer> = emptyList(),
+    selectedImageLayerId: String? = null,
+    shapeLayers: List<ShapeLayer> = emptyList(),
+    selectedShapeLayerId: String? = null,
+    overlayBitmaps: Map<String, Bitmap> = emptyMap(),
     onPickPhoto: () -> Unit,
     onStartSolid: () -> Unit = {},
     onStartGradient: () -> Unit = {},
@@ -101,11 +113,23 @@ fun EInkBezelCanvas(
     onMoveTextLayer: (id: String, dxNormalized: Float, dyNormalized: Float) -> Unit,
     onScaleTextLayer: (id: String, scaleFactor: Float) -> Unit,
     onRotateTextLayer: (id: String, deltaDeg: Float) -> Unit,
+    onSelectImageLayer: (String?) -> Unit = {},
+    onMoveImageLayer: (id: String, dxNormalized: Float, dyNormalized: Float) -> Unit = { _, _, _ -> },
+    onScaleImageLayer: (id: String, scaleFactor: Float) -> Unit = { _, _ -> },
+    onRotateImageLayer: (id: String, deltaDeg: Float) -> Unit = { _, _ -> },
+    onSelectShapeLayer: (String?) -> Unit = {},
+    onMoveShapeLayer: (id: String, dxNormalized: Float, dyNormalized: Float) -> Unit = { _, _, _ -> },
+    onScaleShapeLayer: (id: String, scaleFactor: Float) -> Unit = { _, _ -> },
+    onRotateShapeLayer: (id: String, deltaDeg: Float) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
+    val hasSelectedOverlay =
+        selectedTextLayerId != null || selectedImageLayerId != null || selectedShapeLayerId != null
     val latestOnCanvasTap by rememberUpdatedState(onCanvasTap)
     val latestOnSelectTextLayer by rememberUpdatedState(onSelectTextLayer)
+    val latestOnSelectImageLayer by rememberUpdatedState(onSelectImageLayer)
+    val latestOnSelectShapeLayer by rememberUpdatedState(onSelectShapeLayer)
     val latestOnTransformDelta by rememberUpdatedState(onTransformDelta)
     val latestOnDoubleTapReset by rememberUpdatedState(onDoubleTapReset)
     // GPU-accelerated live gesture deltas applied directly via graphicsLayer ONLY to the photo
@@ -151,7 +175,7 @@ fun EInkBezelCanvas(
                     .background(EmptyScreenBg)
                     .border(1.dp, BezelInnerBorder, RoundedCornerShape(4.dp))
                     .then(
-                        if (hasSlide && usesPhotoBackground && selectedTextLayerId == null) {
+                        if (hasSlide && usesPhotoBackground && !hasSelectedOverlay) {
                             Modifier
                                 .pointerInput(Unit) {
                                     awaitEachGesture {
@@ -193,16 +217,20 @@ fun EInkBezelCanvas(
                                         },
                                         onTap = {
                                             latestOnSelectTextLayer(null)
+                                            latestOnSelectImageLayer(null)
+                                            latestOnSelectShapeLayer(null)
                                             latestOnCanvasTap()
                                         },
                                     )
                                 }
                         } else if (hasSlide) {
-                            Modifier.pointerInput(selectedTextLayerId, usesPhotoBackground) {
+                            Modifier.pointerInput(hasSelectedOverlay, usesPhotoBackground) {
                                 detectTapGestures(
                                     onTap = {
-                                        if (selectedTextLayerId != null) {
+                                        if (hasSelectedOverlay) {
                                             latestOnSelectTextLayer(null)
+                                            latestOnSelectImageLayer(null)
+                                            latestOnSelectShapeLayer(null)
                                         } else {
                                             latestOnCanvasTap()
                                         }
@@ -269,26 +297,88 @@ fun EInkBezelCanvas(
                 )
             }
 
-            // Interactive text layer selection overlays & drag/pinch/rotate handles
+            // Interactive foreground overlay selection boxes & drag/pinch/rotate handles in zIndex order
             if (hasSlide) {
-                textLayers.forEach { layer ->
-                    val isSelected = layer.id == selectedTextLayerId
-                    if (isSelected) {
-                        SelectedTextOverlayHandle(
-                            layer = layer,
-                            canvasWidthPx = canvasWidthPx,
-                            canvasHeightPx = canvasHeightPx,
-                            onMove = { dx, dy -> onMoveTextLayer(layer.id, dx, dy) },
-                            onScale = { factor -> onScaleTextLayer(layer.id, factor) },
-                            onRotateDelta = { deg -> onRotateTextLayer(layer.id, deg) },
-                        )
-                    } else {
-                        UnselectedTextHitTarget(
-                            layer = layer,
-                            canvasWidthPx = canvasWidthPx,
-                            canvasHeightPx = canvasHeightPx,
-                            onSelect = { onSelectTextLayer(layer.id) },
-                        )
+                val orderedOverlays =
+                    buildList {
+                        shapeLayers.forEach { add(CanvasOverlay.Shape(it)) }
+                        imageLayers.forEach { add(CanvasOverlay.Image(it)) }
+                        textLayers.forEach { add(CanvasOverlay.Text(it)) }
+                    }.sortedBy { it.zIndex }
+
+                orderedOverlays.forEach { overlay ->
+                    when (overlay) {
+                        is CanvasOverlay.Text -> {
+                            val layer = overlay.layer
+                            if (layer.id == selectedTextLayerId) {
+                                SelectedTextOverlayHandle(
+                                    layer = layer,
+                                    canvasWidthPx = canvasWidthPx,
+                                    canvasHeightPx = canvasHeightPx,
+                                    onMove = { dx, dy -> onMoveTextLayer(layer.id, dx, dy) },
+                                    onScale = { factor -> onScaleTextLayer(layer.id, factor) },
+                                    onRotateDelta = { deg -> onRotateTextLayer(layer.id, deg) },
+                                )
+                            } else {
+                                UnselectedTextHitTarget(
+                                    layer = layer,
+                                    canvasWidthPx = canvasWidthPx,
+                                    canvasHeightPx = canvasHeightPx,
+                                    onSelect = { onSelectTextLayer(layer.id) },
+                                )
+                            }
+                        }
+
+                        is CanvasOverlay.Image -> {
+                            val layer = overlay.layer
+                            val bmp = overlayBitmaps[layer.assetFileName]
+                            val baseSize = min(canvasWidthPx, canvasHeightPx) * layer.scale.coerceIn(0.05f, 3f)
+                            val (boxWpx, boxHpx) =
+                                if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                                    val longEdge = max(bmp.width, bmp.height).toFloat()
+                                    (bmp.width * baseSize / longEdge) to (bmp.height * baseSize / longEdge)
+                                } else {
+                                    baseSize to baseSize
+                                }
+                            OverlayInteractiveBounds(
+                                overlayId = layer.id,
+                                xNorm = layer.x,
+                                yNorm = layer.y,
+                                boxWidthPx = boxWpx.coerceAtLeast(32f),
+                                boxHeightPx = boxHpx.coerceAtLeast(32f),
+                                rotationDeg = layer.rotationDeg,
+                                canvasWidthPx = canvasWidthPx,
+                                canvasHeightPx = canvasHeightPx,
+                                isSelected = layer.id == selectedImageLayerId,
+                                rotateContentDescription = "Rotate image overlay",
+                                onSelect = { onSelectImageLayer(layer.id) },
+                                onMove = { dx, dy -> onMoveImageLayer(layer.id, dx, dy) },
+                                onScale = { factor -> onScaleImageLayer(layer.id, factor) },
+                                onRotateDelta = { deg -> onRotateImageLayer(layer.id, deg) },
+                            )
+                        }
+
+                        is CanvasOverlay.Shape -> {
+                            val layer = overlay.layer
+                            val boxWpx = (layer.widthNorm * canvasWidthPx).coerceAtLeast(32f)
+                            val boxHpx = (layer.heightNorm * canvasHeightPx).coerceAtLeast(32f)
+                            OverlayInteractiveBounds(
+                                overlayId = layer.id,
+                                xNorm = layer.x,
+                                yNorm = layer.y,
+                                boxWidthPx = boxWpx,
+                                boxHeightPx = boxHpx,
+                                rotationDeg = layer.rotationDeg,
+                                canvasWidthPx = canvasWidthPx,
+                                canvasHeightPx = canvasHeightPx,
+                                isSelected = layer.id == selectedShapeLayerId,
+                                rotateContentDescription = "Rotate shape",
+                                onSelect = { onSelectShapeLayer(layer.id) },
+                                onMove = { dx, dy -> onMoveShapeLayer(layer.id, dx, dy) },
+                                onScale = { factor -> onScaleShapeLayer(layer.id, factor) },
+                                onRotateDelta = { deg -> onRotateShapeLayer(layer.id, deg) },
+                            )
+                        }
                     }
                 }
             }
@@ -397,6 +487,7 @@ private fun UnselectedTextHitTarget(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val latestRotationDeg by rememberUpdatedState(layer.rotationDeg)
     val (boxWpx, boxHpx) =
         remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx) {
             measureTextLayerBoundsPx(context, layer, canvasWidthPx)
@@ -433,6 +524,7 @@ private fun SelectedTextOverlayHandle(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val latestRotationDeg by rememberUpdatedState(layer.rotationDeg)
     val (boxWpx, boxHpx) =
         remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx) {
             measureTextLayerBoundsPx(context, layer, canvasWidthPx)
@@ -457,7 +549,8 @@ private fun SelectedTextOverlayHandle(
                 .pointerInput(layer.id) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         if (pan.x != 0f || pan.y != 0f) {
-                            onMove(pan.x / canvasWidthPx, pan.y / canvasHeightPx)
+                            val (canvasDx, canvasDy) = localPanToCanvasDelta(pan, latestRotationDeg)
+                            onMove(canvasDx / canvasWidthPx, canvasDy / canvasHeightPx)
                         }
                         if (zoom != 1f) {
                             onScale(zoom)
@@ -507,6 +600,123 @@ private fun SelectedTextOverlayHandle(
             )
         }
     }
+}
+
+@Composable
+private fun OverlayInteractiveBounds(
+    overlayId: String,
+    xNorm: Float,
+    yNorm: Float,
+    boxWidthPx: Float,
+    boxHeightPx: Float,
+    rotationDeg: Float,
+    canvasWidthPx: Float,
+    canvasHeightPx: Float,
+    isSelected: Boolean,
+    rotateContentDescription: String,
+    onSelect: () -> Unit,
+    onMove: (dxNormalized: Float, dyNormalized: Float) -> Unit,
+    onScale: (scaleFactor: Float) -> Unit,
+    onRotateDelta: (deltaDeg: Float) -> Unit,
+) {
+    val density = LocalDensity.current
+    val latestRotationDeg by rememberUpdatedState(rotationDeg)
+    val padPx = with(density) { 6.dp.toPx() }
+    val totalWpx = boxWidthPx + padPx * 2f
+    val totalHpx = boxHeightPx + padPx * 2f
+
+    if (!isSelected) {
+        Box(
+            modifier =
+                Modifier
+                    .offset {
+                        IntOffset(
+                            x = (xNorm * canvasWidthPx - totalWpx / 2f).roundToInt(),
+                            y = (yNorm * canvasHeightPx - totalHpx / 2f).roundToInt(),
+                        )
+                    }.size(
+                        width = with(density) { totalWpx.toDp() },
+                        height = with(density) { totalHpx.toDp() },
+                    ).rotate(rotationDeg)
+                    .clickable(onClick = onSelect),
+        )
+        return
+    }
+
+    Box(
+        modifier =
+            Modifier
+                .offset {
+                    IntOffset(
+                        x = (xNorm * canvasWidthPx - totalWpx / 2f).roundToInt(),
+                        y = (yNorm * canvasHeightPx - totalHpx / 2f).roundToInt(),
+                    )
+                }.size(
+                    width = with(density) { totalWpx.toDp() },
+                    height = with(density) { totalHpx.toDp() },
+                ).rotate(rotationDeg)
+                .pointerInput(overlayId) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        if (pan.x != 0f || pan.y != 0f) {
+                            val (canvasDx, canvasDy) = localPanToCanvasDelta(pan, latestRotationDeg)
+                            onMove(canvasDx / canvasWidthPx, canvasDy / canvasHeightPx)
+                        }
+                        if (zoom != 1f) {
+                            onScale(zoom)
+                        }
+                    }
+                },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)),
+        )
+
+        Box(
+            modifier =
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 12.dp, y = (-12).dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    .pointerInput(overlayId) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            onRotateDelta(dragAmount.x * 0.65f)
+                        }
+                    },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.RotateRight,
+                contentDescription = rotateContentDescription,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Converts a drag delta captured inside a `.rotate(rotationDeg)` modifier back into unrotated
+ * canvas space so dragging right always moves the overlay right on screen.
+ */
+private fun localPanToCanvasDelta(
+    pan: Offset,
+    rotationDeg: Float,
+): Pair<Float, Float> {
+    if (rotationDeg == 0f) return pan.x to pan.y
+    val rad = Math.toRadians(rotationDeg.toDouble())
+    val cosR = cos(rad).toFloat()
+    val sinR = sin(rad).toFloat()
+    val canvasDx = pan.x * cosR - pan.y * sinR
+    val canvasDy = pan.x * sinR + pan.y * cosR
+    return canvasDx to canvasDy
 }
 
 /**

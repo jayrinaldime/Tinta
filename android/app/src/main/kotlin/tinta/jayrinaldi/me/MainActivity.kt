@@ -217,6 +217,7 @@ private fun TintaAppShell(
     var activeProjectName by remember { mutableStateOf<String?>(null) }
     var savedProjects by remember { mutableStateOf(projectRepository.listProjects()) }
     val queueThumbnails = remember { mutableStateMapOf<String, Bitmap>() }
+    val overlayBitmaps = remember { mutableStateMapOf<String, Bitmap>() }
     val projectThumbStrips = remember { mutableStateMapOf<String, List<Bitmap>>() }
 
     // Unnamed-draft guard state
@@ -301,6 +302,32 @@ private fun TintaAppShell(
         }
     }
 
+    fun loadOverlayBitmapsForSlide(
+        projectId: String?,
+        slide: SlideItem,
+    ) {
+        if (slide.imageLayers.isEmpty()) return
+        val dir = activeSlidesDir(projectId)
+        scope.launch {
+            val loaded =
+                withContext(Dispatchers.IO) {
+                    buildMap<String, Bitmap> {
+                        slide.imageLayers.forEach { img ->
+                            if (overlayBitmaps.containsKey(img.assetFileName)) return@forEach
+                            val file = File(dir, img.assetFileName)
+                            if (file.isFile) {
+                                val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                                if (bmp != null) put(img.assetFileName, bmp)
+                            }
+                        }
+                    }
+                }
+            if (loaded.isNotEmpty()) {
+                overlayBitmaps.putAll(loaded)
+            }
+        }
+    }
+
     fun loadSlideIntoStudio(
         projectId: String?,
         slide: SlideItem,
@@ -315,6 +342,7 @@ private fun TintaAppShell(
                 }
             sourceBitmap = decoded
             studioViewModel.loadSlide(projectId, slide, orientation = orientation)
+            loadOverlayBitmapsForSlide(projectId, slide)
             selectedTab = TintaTab.STUDIO
         }
     }
@@ -342,6 +370,16 @@ private fun TintaAppShell(
                                     null
                                 }
                             if (src == null && slide.usesPhotoBackground) return@forEach
+                            val slideOverlayBitmaps =
+                                buildMap<String, Bitmap> {
+                                    slide.imageLayers.forEach { img ->
+                                        val file = File(dir, img.assetFileName)
+                                        if (file.isFile) {
+                                            val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                                            if (bmp != null) put(img.assetFileName, bmp)
+                                        }
+                                    }
+                                }
                             val rendered =
                                 EInkPreviewRenderer.render(
                                     context = context,
@@ -350,10 +388,14 @@ private fun TintaAppShell(
                                     adjustments = slide.adjustments,
                                     textLayers = slide.textLayers,
                                     background = slide.effectiveBackground,
+                                    imageLayers = slide.imageLayers,
+                                    shapeLayers = slide.shapeLayers,
+                                    overlayBitmaps = slideOverlayBitmaps,
                                     targetWidth = logicalW,
                                     targetHeight = logicalH,
                                     previewScaleDivisor = 2,
                                 )
+                            slideOverlayBitmaps.values.forEach { it.recycle() }
                             src?.recycle()
                             writeThumbnailFile(rendered.previewBitmap, File(dir, slide.thumbFile))
                             put(slide.id, rendered.previewBitmap)
@@ -362,6 +404,31 @@ private fun TintaAppShell(
                 }
             queueThumbnails.putAll(updatedThumbs)
             refreshProjectsList()
+        }
+    }
+
+    fun importOverlayUriIntoStudio(uri: Uri) {
+        scope.launch {
+            val projectId = studioState.activeProjectId
+            val layerId = newEntityId()
+            val assetFileName = "${ProjectRepository.OVERLAY_PREFIX}$layerId.png"
+            val dir = activeSlidesDir(projectId)
+            val destFile = File(dir, assetFileName)
+            val copied =
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val info = imageCopier.copyOverlayPngFromUri(uri, destFile)
+                        val decoded = BitmapFactory.decodeFile(info.file.absolutePath)
+                        decoded
+                    }.getOrNull()
+                }
+            if (copied != null) {
+                overlayBitmaps[assetFileName] = copied
+                studioViewModel.addImageLayer(assetFileName = assetFileName, layerId = layerId)
+                selectedTab = TintaTab.STUDIO
+            } else {
+                snackbarHostState.showSnackbar("Could not add that overlay image.")
+            }
         }
     }
 
@@ -569,6 +636,13 @@ private fun TintaAppShell(
             if (uri != null) importSingleUriIntoStudio(uri)
         }
 
+    val overlayPhotoPickerLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia(),
+        ) { uri: Uri? ->
+            if (uri != null) importOverlayUriIntoStudio(uri)
+        }
+
     val multiPhotoPickerLauncher =
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.PickMultipleVisualMedia(),
@@ -687,6 +761,16 @@ private fun TintaAppShell(
                                         } else {
                                             null
                                         }
+                                    val slideOverlayBitmaps =
+                                        buildMap<String, Bitmap> {
+                                            slide.imageLayers.forEach { img ->
+                                                val file = File(dir, img.assetFileName)
+                                                if (file.isFile) {
+                                                    val decoded = BitmapFactory.decodeFile(file.absolutePath)
+                                                    if (decoded != null) put(img.assetFileName, decoded)
+                                                }
+                                            }
+                                        }
                                     val rendered =
                                         EInkPreviewRenderer.render(
                                             context = context,
@@ -695,9 +779,13 @@ private fun TintaAppShell(
                                             adjustments = slide.adjustments,
                                             textLayers = slide.textLayers,
                                             background = slide.effectiveBackground,
+                                            imageLayers = slide.imageLayers,
+                                            shapeLayers = slide.shapeLayers,
+                                            overlayBitmaps = slideOverlayBitmaps,
                                             targetWidth = logicalW,
                                             targetHeight = logicalH,
                                         )
+                                    slideOverlayBitmaps.values.forEach { it.recycle() }
                                     bmp?.recycle()
                                     rendered.packForHardware(spec.width, spec.height, orientation)
                                 }
@@ -773,6 +861,7 @@ private fun TintaAppShell(
             .conflate()
             .collect { (bmp, slide, orientation) ->
                 val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
+                val snapshotOverlays = overlayBitmaps.toMap()
                 val fastResult =
                     withContext(Dispatchers.Default) {
                         EInkPreviewRenderer.render(
@@ -782,6 +871,9 @@ private fun TintaAppShell(
                             adjustments = slide.adjustments,
                             textLayers = slide.textLayers,
                             background = slide.effectiveBackground,
+                            imageLayers = slide.imageLayers,
+                            shapeLayers = slide.shapeLayers,
+                            overlayBitmaps = snapshotOverlays,
                             targetWidth = spec.logicalWidth(orientation),
                             targetHeight = spec.logicalHeight(orientation),
                             previewScaleDivisor = 2,
@@ -799,12 +891,16 @@ private fun TintaAppShell(
         studioState.slide?.transform,
         studioState.slide?.adjustments,
         studioState.slide?.textLayers,
+        studioState.slide?.imageLayers,
+        studioState.slide?.shapeLayers,
+        overlayBitmaps.size,
     ) {
         val slide = studioState.slide ?: return@LaunchedEffect
         val bmp = sourceBitmap
         if (bmp == null && slide.usesPhotoBackground) return@LaunchedEffect
         val orientation = studioState.orientation
         val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
+        val snapshotOverlays = overlayBitmaps.toMap()
         delay(140L)
         studioViewModel.setRendering(true)
         val fullResult =
@@ -816,6 +912,9 @@ private fun TintaAppShell(
                     adjustments = slide.adjustments,
                     textLayers = slide.textLayers,
                     background = slide.effectiveBackground,
+                    imageLayers = slide.imageLayers,
+                    shapeLayers = slide.shapeLayers,
+                    overlayBitmaps = snapshotOverlays,
                     targetWidth = spec.logicalWidth(orientation),
                     targetHeight = spec.logicalHeight(orientation),
                     previewScaleDivisor = 1,
@@ -912,10 +1011,19 @@ private fun TintaAppShell(
                             previewBitmap = activePreview,
                             backgroundOnlyBitmap = renderedResult?.backgroundOnlyBitmap,
                             textOverlayBitmap = renderedResult?.textOverlayBitmap,
+                            overlayBitmaps = overlayBitmaps,
                             onPickPhoto = {
                                 photoPickerLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                                 )
+                            },
+                            onAddImageOverlay = {
+                                overlayPhotoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            onAddShapeLayer = { shapeType ->
+                                studioViewModel.addShapeLayer(shapeType)
                             },
                             onStartSolid = {
                                 sourceBitmap = null
@@ -1003,6 +1111,34 @@ private fun TintaAppShell(
                                 studioViewModel.setTextLayerOutlineColorHex(id, hex)
                             },
                             onDeleteTextLayer = { studioViewModel.deleteTextLayer(it) },
+                            onSelectImageLayer = { studioViewModel.selectImageLayer(it) },
+                            onMoveImageLayer = { id, dx, dy -> studioViewModel.moveImageLayer(id, dx, dy) },
+                            onScaleImageLayer = { id, factor -> studioViewModel.scaleImageLayer(id, factor) },
+                            onRotateImageLayer = { id, deg -> studioViewModel.rotateImageLayer(id, deg) },
+                            onResetImageLayer = { id -> studioViewModel.resetImageLayerTransform(id) },
+                            onDeleteImageLayer = { id ->
+                                val removedAsset = studioViewModel.deleteImageLayer(id)
+                                if (removedAsset != null) {
+                                    overlayBitmaps.remove(removedAsset)
+                                    if (studioState.activeProjectId == null) {
+                                        File(draftManager.slidesDir(), removedAsset).delete()
+                                    }
+                                }
+                            },
+                            onSelectShapeLayer = { studioViewModel.selectShapeLayer(it) },
+                            onMoveShapeLayer = { id, dx, dy -> studioViewModel.moveShapeLayer(id, dx, dy) },
+                            onScaleShapeLayer = { id, factor -> studioViewModel.scaleShapeLayer(id, factor) },
+                            onRotateShapeLayer = { id, deg -> studioViewModel.rotateShapeLayer(id, deg) },
+                            onShapeFillColorChange = { id, hex -> studioViewModel.setShapeFillColorHex(id, hex) },
+                            onShapeStrokeColorChange = { id, hex ->
+                                studioViewModel.setShapeStrokeColorHex(id, hex)
+                            },
+                            onShapeStrokeWidthChange = { id, widthDp ->
+                                studioViewModel.setShapeStrokeWidthDp(id, widthDp)
+                            },
+                            onDeleteShapeLayer = { studioViewModel.deleteShapeLayer(it) },
+                            onBringOverlayForward = { studioViewModel.bringOverlayForward(it) },
+                            onSendOverlayBackward = { studioViewModel.sendOverlayBackward(it) },
                             onAddToSlideshow = {
                                 val saved = studioViewModel.saveCurrentSlideNow()
                                 if (saved != null) {

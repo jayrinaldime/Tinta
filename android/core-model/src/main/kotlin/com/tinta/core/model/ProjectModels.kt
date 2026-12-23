@@ -265,6 +265,8 @@ data class SlideItem(
     val transform: CropTransform = CropTransform(),
     val adjustments: ImageAdjustments = ImageAdjustments(),
     val textLayers: List<TextLayer> = emptyList(),
+    val imageLayers: List<ImageLayer> = emptyList(),
+    val shapeLayers: List<ShapeLayer> = emptyList(),
     val background: CanvasBackground? = null,
 ) {
     /**
@@ -278,4 +280,35 @@ data class SlideItem(
      */
     val usesPhotoBackground: Boolean
         get() = effectiveBackground is CanvasBackground.Photo
+
+    /**
+     * True when the slide has any foreground text, image, or shape overlay.
+     */
+    val hasOverlays: Boolean
+        get() = textLayers.isNotEmpty() || imageLayers.isNotEmpty() || shapeLayers.isNotEmpty()
+
+    /**
+     * Next unused `zIndex` for appending a new foreground overlay on top of the stack.
+     */
+    val nextOverlayZIndex: Int
+        get() {
+            val allZ =
+                buildList {
+                    shapeLayers.forEach { add(it.zIndex) }
+                    imageLayers.forEach { add(it.zIndex) }
+                    textLayers.forEach { add(it.zIndex) }
+                }
+            return (allZ.maxOrNull() ?: -1) + 1
+        }
+
+    /**
+     * Returns all foreground overlays sorted back-to-front by [CanvasOverlay.zIndex].
+     * Ties preserve a deterministic default order: shapes, then images, then text.
+     */
+    fun orderedOverlays(): List<CanvasOverlay> =
+        buildList {
+            shapeLayers.forEach { add(CanvasOverlay.Shape(it)) }
+            imageLayers.forEach { add(CanvasOverlay.Image(it)) }
+            textLayers.forEach { add(CanvasOverlay.Text(it)) }
+        }.sortedBy { it.zIndex }
 }

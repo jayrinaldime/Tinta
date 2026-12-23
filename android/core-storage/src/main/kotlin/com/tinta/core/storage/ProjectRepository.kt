@@ -72,6 +72,14 @@ class ProjectRepository(
     ): File = File(slidesDir(projectId), slide.thumbFile)
 
     /**
+     * Returns the local overlay asset file path for [assetFileName] inside project [projectId].
+     */
+    fun overlayAssetFile(
+        projectId: String,
+        assetFileName: String,
+    ): File = File(slidesDir(projectId), assetFileName)
+
+    /**
      * Lists all valid projects sorted by most recently updated first.
      */
     fun listProjects(): List<ProjectSummary> =
@@ -279,12 +287,26 @@ class ProjectRepository(
                     File(targetSlidesFolder, newThumbFileName),
                 )
 
+                val clonedImageLayers =
+                    oldSlide.imageLayers.map { img ->
+                        val newImgId = newEntityId()
+                        val ext = img.assetFileName.substringAfterLast('.', missingDelimiterValue = "png")
+                        val newAssetName = "$OVERLAY_PREFIX$newImgId.$ext"
+                        copyIfExists(
+                            File(sourceSlidesFolder, img.assetFileName),
+                            File(targetSlidesFolder, newAssetName),
+                        )
+                        img.copy(id = newImgId, assetFileName = newAssetName)
+                    }
+
                 val clonedSlide =
                     oldSlide.copy(
                         id = newSlideId,
                         sourceFile = newSourceFileName,
                         thumbFile = newThumbFileName,
                         textLayers = oldSlide.textLayers.map { it.copy(id = newEntityId()) },
+                        imageLayers = clonedImageLayers,
+                        shapeLayers = oldSlide.shapeLayers.map { it.copy(id = newEntityId()) },
                     )
                 writeSlide(File(targetSlidesFolder, "$newSlideId.json"), clonedSlide)
                 newSlideOrder += newSlideId
@@ -339,10 +361,29 @@ class ProjectRepository(
                 changed = thumbFile.delete() || changed
             }
 
+            val removedOverlayAssets =
+                existingSlide
+                    ?.imageLayers
+                    ?.map { it.assetFileName }
+                    ?.toSet()
+                    .orEmpty()
+
             val slideshow = readSlideshow(dir)
             if (slideshow != null && slideId in slideshow.slideOrder) {
                 writeSlideshow(dir, slideshow.copy(slideOrder = slideshow.slideOrder.filterNot { it == slideId }))
                 changed = true
+            }
+
+            if (removedOverlayAssets.isNotEmpty()) {
+                val referencedAssets = collectReferencedOverlayAssets(dir, excludingSlideId = slideId)
+                removedOverlayAssets.forEach { assetName ->
+                    if (assetName !in referencedAssets) {
+                        val overlayFile = File(slidesFolder, assetName)
+                        if (overlayFile.exists()) {
+                            changed = overlayFile.delete() || changed
+                        }
+                    }
+                }
             }
 
             if (changed) {
@@ -353,6 +394,37 @@ class ProjectRepository(
             }
             changed
         }
+
+    /**
+     * Deletes an overlay asset file if no slide in [projectId] references [assetFileName].
+     */
+    fun deleteOverlayAssetIfUnused(
+        projectId: String,
+        assetFileName: String,
+    ): Boolean =
+        synchronized(lock) {
+            val dir = projectDir(projectId)
+            if (!dir.isDirectory) return@synchronized false
+            val referenced = collectReferencedOverlayAssets(dir, excludingSlideId = null)
+            if (assetFileName in referenced) return@synchronized false
+            val overlayFile = File(File(dir, SLIDES_DIR_NAME), assetFileName)
+            overlayFile.exists() && overlayFile.delete()
+        }
+
+    private fun collectReferencedOverlayAssets(
+        dir: File,
+        excludingSlideId: String?,
+    ): Set<String> {
+        val slidesFolder = File(dir, SLIDES_DIR_NAME)
+        val slideshow = readSlideshow(dir) ?: return emptySet()
+        return buildSet {
+            slideshow.slideOrder.forEach { id ->
+                if (id == excludingSlideId) return@forEach
+                val slide = readSlide(File(slidesFolder, "$id.json")) ?: return@forEach
+                slide.imageLayers.forEach { add(it.assetFileName) }
+            }
+        }
+    }
 
     /**
      * Recursively deletes the project directory for [projectId].
@@ -462,5 +534,6 @@ class ProjectRepository(
         const val PROJECT_FILE_NAME: String = "project.json"
         const val SLIDESHOW_FILE_NAME: String = "slideshow.json"
         const val SLIDES_DIR_NAME: String = "slides"
+        const val OVERLAY_PREFIX: String = "overlay-"
     }
 }

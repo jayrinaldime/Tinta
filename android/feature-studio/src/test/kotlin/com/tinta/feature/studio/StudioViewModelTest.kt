@@ -4,6 +4,7 @@ import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.GradientDirection
 import com.tinta.core.model.ProcessingPreset
 import com.tinta.core.model.ProjectOrientation
+import com.tinta.core.model.ShapeType
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextFont
 import com.tinta.core.storage.DraftManager
@@ -361,5 +362,113 @@ class StudioViewModelTest {
             vm.toggleOrientation()
             assertEquals(ProjectOrientation.PORTRAIT, vm.uiState.value.orientation)
             assertEquals(ProjectOrientation.PORTRAIT, repo.loadProject(project.id)?.metadata?.orientation)
+        }
+
+    @Test
+    fun imageAndShapeOverlaysSupportSelectionTransformsColorsReorderingAndDelete() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val project = repo.createProject("Poster")
+            val vm = StudioViewModel(repo, drafts)
+            vm.setActiveProjectId(project.id)
+            vm.startWithBackground(CanvasBackground.Solid("#FFFFFF"), enterBackgroundEditor = false)
+
+            // Add shape (z=0), image overlay (z=1), and text (z=2)
+            val shape = vm.addShapeLayer(ShapeType.ROUNDED_RECT)
+            assertEquals(shape.id, vm.uiState.value.selectedShapeLayerId)
+            assertTrue(vm.uiState.value.isFocusedMode)
+
+            vm.setShapeFillColorHex(shape.id, "#FF0000")
+            vm.setShapeStrokeColorHex(shape.id, null)
+            vm.setShapeStrokeWidthDp(shape.id, 10f)
+            vm.moveShapeLayer(shape.id, 0.1f, -0.05f)
+            vm.scaleShapeLayer(shape.id, 1.2f)
+            vm.rotateShapeLayer(shape.id, 3f) // Snaps to 0°
+            assertEquals(
+                0f,
+                vm.uiState.value.selectedShapeLayer!!
+                    .rotationDeg,
+                0.001f,
+            )
+
+            val img = vm.addImageLayer("overlay-logo.png")
+            assertEquals(img.id, vm.uiState.value.selectedImageLayerId)
+            assertNull(vm.uiState.value.selectedShapeLayerId)
+
+            val text = vm.addTextLayer("SALE")
+            assertEquals(text.id, vm.uiState.value.selectedTextLayerId)
+            assertNull(vm.uiState.value.selectedImageLayerId)
+
+            // Unified z-order: shape(0), img(1), text(2) -> bring shape forward twice -> img(0), text(1), shape(2)
+            vm.bringOverlayForward(shape.id)
+            vm.bringOverlayForward(shape.id)
+            assertEquals(
+                listOf(img.id, text.id, shape.id),
+                vm.uiState.value.slide!!
+                    .orderedOverlays()
+                    .map { it.id },
+            )
+
+            vm.sendOverlayBackward(shape.id)
+            assertEquals(
+                listOf(img.id, shape.id, text.id),
+                vm.uiState.value.slide!!
+                    .orderedOverlays()
+                    .map { it.id },
+            )
+
+            // Transform image overlay and verify background stays intact
+            vm.moveImageLayer(img.id, -0.1f, 0.2f)
+            vm.scaleImageLayer(img.id, 1.5f)
+            vm.rotateImageLayer(img.id, 25f)
+            val movedImg =
+                vm.uiState.value.slide!!
+                    .imageLayers
+                    .single()
+            assertEquals(0.4f, movedImg.x, 0.001f)
+            assertEquals(0.7f, movedImg.y, 0.001f)
+            assertEquals(0.6f, movedImg.scale, 0.001f)
+            assertEquals(25f, movedImg.rotationDeg, 0.001f)
+
+            vm.resetImageLayerTransform(img.id)
+            val resetImg =
+                vm.uiState.value.slide!!
+                    .imageLayers
+                    .single()
+            assertEquals(0.4f, resetImg.scale, 0.001f)
+            assertEquals(0f, resetImg.rotationDeg, 0.001f)
+
+            // Done exits focused mode without deleting overlays
+            vm.doneEditingText()
+            assertFalse(vm.uiState.value.isFocusedMode)
+            assertEquals(
+                1,
+                vm.uiState.value.slide!!
+                    .imageLayers.size,
+            )
+            assertEquals(
+                1,
+                vm.uiState.value.slide!!
+                    .shapeLayers.size,
+            )
+
+            // Delete overlays keeps background intact
+            assertEquals("overlay-logo.png", vm.deleteImageLayer(img.id))
+            vm.deleteShapeLayer(shape.id)
+            assertTrue(
+                vm.uiState.value.slide!!
+                    .imageLayers
+                    .isEmpty(),
+            )
+            assertTrue(
+                vm.uiState.value.slide!!
+                    .shapeLayers
+                    .isEmpty(),
+            )
+            assertEquals(
+                CanvasBackground.Solid("#FFFFFF"),
+                vm.uiState.value.slide!!
+                    .effectiveBackground,
+            )
         }
 }

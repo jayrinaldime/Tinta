@@ -7,10 +7,13 @@ import com.tinta.core.model.CropTransform
 import com.tinta.core.model.DitherAlgorithm
 import com.tinta.core.model.GradientDirection
 import com.tinta.core.model.ImageAdjustments
+import com.tinta.core.model.ImageLayer
 import com.tinta.core.model.MAX_GRADIENT_STOPS
 import com.tinta.core.model.MIN_GRADIENT_STOPS
 import com.tinta.core.model.ProcessingPreset
 import com.tinta.core.model.ProjectOrientation
+import com.tinta.core.model.ShapeLayer
+import com.tinta.core.model.ShapeType
 import com.tinta.core.model.SlideItem
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextFont
@@ -28,6 +31,12 @@ const val MIN_CROP_SCALE: Float = 0.5f
 const val MAX_CROP_SCALE: Float = 6f
 const val MIN_TEXT_SIZE_SP: Float = 14f
 const val MAX_TEXT_SIZE_SP: Float = 120f
+const val MIN_OVERLAY_SCALE: Float = 0.1f
+const val MAX_OVERLAY_SCALE: Float = 2.5f
+const val MIN_SHAPE_SIZE_NORM: Float = 0.05f
+const val MAX_SHAPE_SIZE_NORM: Float = 1.5f
+const val MIN_STROKE_WIDTH_DP: Float = 1f
+const val MAX_STROKE_WIDTH_DP: Float = 24f
 const val ROTATION_SNAP_THRESHOLD_DEG: Float = 5f
 
 /**
@@ -49,6 +58,8 @@ data class StudioUiState(
     val slide: SlideItem? = null,
     val orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     val selectedTextLayerId: String? = null,
+    val selectedImageLayerId: String? = null,
+    val selectedShapeLayerId: String? = null,
     val isEditingBackground: Boolean = false,
     val showNewCanvasConfirmDialog: Boolean = false,
     val showOriginal: Boolean = false,
@@ -58,12 +69,21 @@ data class StudioUiState(
     val selectedTextLayer: TextLayer?
         get() = slide?.textLayers?.firstOrNull { it.id == selectedTextLayerId }
 
+    val selectedImageLayer: ImageLayer?
+        get() = slide?.imageLayers?.firstOrNull { it.id == selectedImageLayerId }
+
+    val selectedShapeLayer: ShapeLayer?
+        get() = slide?.shapeLayers?.firstOrNull { it.id == selectedShapeLayerId }
+
+    val hasSelectedOverlay: Boolean
+        get() = selectedTextLayer != null || selectedImageLayer != null || selectedShapeLayer != null
+
     /**
-     * True while the user is in either Focused Text Editing or Focused Image/Background Properties
+     * True while the user is in Focused Text, Image Overlay, Shape, or Image/Background Properties
      * mode, where upper Studio toolbar, `+ Slideshow`, `Review & Upload`, and bottom nav pill hide.
      */
     val isFocusedMode: Boolean
-        get() = selectedTextLayer != null || isEditingBackground
+        get() = hasSelectedOverlay || isEditingBackground
 }
 
 /**
@@ -94,6 +114,8 @@ class StudioViewModel(
                 slide = slide,
                 orientation = orientation,
                 selectedTextLayerId = null,
+                selectedImageLayerId = null,
+                selectedShapeLayerId = null,
                 isEditingBackground = false,
                 showNewCanvasConfirmDialog = false,
                 showOriginal = false,
@@ -233,6 +255,8 @@ class StudioViewModel(
         _uiState.update {
             it.copy(
                 selectedTextLayerId = null,
+                selectedImageLayerId = null,
+                selectedShapeLayerId = null,
                 isEditingBackground = true,
             )
         }
@@ -401,6 +425,8 @@ class StudioViewModel(
             it.copy(
                 slide = null,
                 selectedTextLayerId = null,
+                selectedImageLayerId = null,
+                selectedShapeLayerId = null,
                 isEditingBackground = false,
                 showNewCanvasConfirmDialog = false,
                 showOriginal = false,
@@ -520,12 +546,15 @@ class StudioViewModel(
                 font = TextFont.MEME,
                 colorHex = defaultColor,
                 style = TextBoxStyle.OUTLINE,
+                zIndex = currentSlide.nextOverlayZIndex,
             )
         val updated = currentSlide.copy(textLayers = currentSlide.textLayers + layer)
         _uiState.update {
             it.copy(
                 slide = updated,
                 selectedTextLayerId = layer.id,
+                selectedImageLayerId = null,
+                selectedShapeLayerId = null,
                 isEditingBackground = false,
             )
         }
@@ -537,16 +566,278 @@ class StudioViewModel(
         _uiState.update {
             it.copy(
                 selectedTextLayerId = layerId,
+                selectedImageLayerId = if (layerId != null) null else it.selectedImageLayerId,
+                selectedShapeLayerId = if (layerId != null) null else it.selectedShapeLayerId,
                 isEditingBackground = if (layerId != null) false else it.isEditingBackground,
             )
         }
     }
 
     /**
-     * Commits text editing and deselects the active text layer without deleting it.
+     * Commits text/image/shape editing and deselects the active overlay without deleting it.
      */
     fun doneEditingText() {
-        _uiState.update { it.copy(selectedTextLayerId = null) }
+        _uiState.update {
+            it.copy(
+                selectedTextLayerId = null,
+                selectedImageLayerId = null,
+                selectedShapeLayerId = null,
+            )
+        }
+    }
+
+    /**
+     * Adds a foreground [ImageLayer] overlay (e.g. logo, QR code, sticker) on top of the canvas.
+     */
+    fun addImageLayer(
+        assetFileName: String,
+        layerId: String = newEntityId(),
+    ): ImageLayer {
+        val currentSlide =
+            _uiState.value.slide
+                ?: startWithBackground(
+                    background = CanvasBackground.Solid("#FFFFFF"),
+                    label = "Signboard",
+                    enterBackgroundEditor = false,
+                )
+        val layer =
+            ImageLayer(
+                id = layerId,
+                assetFileName = assetFileName,
+                x = 0.5f,
+                y = 0.5f,
+                scale = 0.4f,
+                rotationDeg = 0f,
+                zIndex = currentSlide.nextOverlayZIndex,
+            )
+        val updated = currentSlide.copy(imageLayers = currentSlide.imageLayers + layer)
+        _uiState.update {
+            it.copy(
+                slide = updated,
+                selectedTextLayerId = null,
+                selectedImageLayerId = layer.id,
+                selectedShapeLayerId = null,
+                isEditingBackground = false,
+            )
+        }
+        persist(updated)
+        return layer
+    }
+
+    fun selectImageLayer(layerId: String?) {
+        _uiState.update {
+            it.copy(
+                selectedTextLayerId = if (layerId != null) null else it.selectedTextLayerId,
+                selectedImageLayerId = layerId,
+                selectedShapeLayerId = if (layerId != null) null else it.selectedShapeLayerId,
+                isEditingBackground = if (layerId != null) false else it.isEditingBackground,
+            )
+        }
+    }
+
+    fun moveImageLayer(
+        layerId: String,
+        dxNormalized: Float,
+        dyNormalized: Float,
+    ) {
+        updateImageLayer(layerId) {
+            it.copy(
+                x = (it.x + dxNormalized).coerceIn(0.05f, 0.95f),
+                y = (it.y + dyNormalized).coerceIn(0.05f, 0.95f),
+            )
+        }
+    }
+
+    fun scaleImageLayer(
+        layerId: String,
+        scaleFactor: Float,
+    ) {
+        updateImageLayer(layerId) {
+            it.copy(scale = (it.scale * scaleFactor).coerceIn(MIN_OVERLAY_SCALE, MAX_OVERLAY_SCALE))
+        }
+    }
+
+    fun rotateImageLayer(
+        layerId: String,
+        deltaDeg: Float,
+    ) {
+        updateImageLayer(layerId) { layer ->
+            val raw = normalizeAngle(layer.rotationDeg + deltaDeg)
+            val snapped = if (abs(raw) <= ROTATION_SNAP_THRESHOLD_DEG) 0f else raw
+            layer.copy(rotationDeg = snapped)
+        }
+    }
+
+    fun resetImageLayerTransform(layerId: String) {
+        updateImageLayer(layerId) { it.copy(scale = 0.4f, rotationDeg = 0f) }
+    }
+
+    /**
+     * Deletes [layerId] from the active slide and returns the removed `assetFileName` (if any)
+     * so the caller can clean up orphaned local files.
+     */
+    fun deleteImageLayer(layerId: String): String? {
+        val currentSlide = _uiState.value.slide ?: return null
+        val removed = currentSlide.imageLayers.firstOrNull { it.id == layerId } ?: return null
+        val updated = currentSlide.copy(imageLayers = currentSlide.imageLayers.filterNot { it.id == layerId })
+        _uiState.update { state ->
+            state.copy(
+                slide = updated,
+                selectedImageLayerId =
+                    if (state.selectedImageLayerId == layerId) null else state.selectedImageLayerId,
+            )
+        }
+        persist(updated)
+        val projectId = _uiState.value.activeProjectId
+        if (projectId != null) {
+            projectRepository?.deleteOverlayAssetIfUnused(projectId, removed.assetFileName)
+        }
+        return removed.assetFileName
+    }
+
+    /**
+     * Adds a foreground basic [ShapeLayer] on top of the canvas with sensible defaults.
+     */
+    fun addShapeLayer(type: ShapeType): ShapeLayer {
+        val currentSlide =
+            _uiState.value.slide
+                ?: startWithBackground(
+                    background = CanvasBackground.Solid("#FFFFFF"),
+                    label = "Signboard",
+                    enterBackgroundEditor = false,
+                )
+        val defaultHeight =
+            when (type) {
+                ShapeType.LINE, ShapeType.ARROW -> 0.08f
+                ShapeType.CIRCLE -> 0.28f
+                else -> 0.24f
+            }
+        val defaultFill = if (type.isLineLike) null else "#FFFF00"
+        val layer =
+            ShapeLayer(
+                id = newEntityId(),
+                type = type,
+                x = 0.5f,
+                y = 0.5f,
+                widthNorm = if (type.isLineLike) 0.5f else 0.35f,
+                heightNorm = defaultHeight,
+                rotationDeg = 0f,
+                fillColorHex = defaultFill,
+                strokeColorHex = "#000000",
+                strokeWidthDp = 4f,
+                zIndex = currentSlide.nextOverlayZIndex,
+            )
+        val updated = currentSlide.copy(shapeLayers = currentSlide.shapeLayers + layer)
+        _uiState.update {
+            it.copy(
+                slide = updated,
+                selectedTextLayerId = null,
+                selectedImageLayerId = null,
+                selectedShapeLayerId = layer.id,
+                isEditingBackground = false,
+            )
+        }
+        persist(updated)
+        return layer
+    }
+
+    fun selectShapeLayer(layerId: String?) {
+        _uiState.update {
+            it.copy(
+                selectedTextLayerId = if (layerId != null) null else it.selectedTextLayerId,
+                selectedImageLayerId = if (layerId != null) null else it.selectedImageLayerId,
+                selectedShapeLayerId = layerId,
+                isEditingBackground = if (layerId != null) false else it.isEditingBackground,
+            )
+        }
+    }
+
+    fun moveShapeLayer(
+        layerId: String,
+        dxNormalized: Float,
+        dyNormalized: Float,
+    ) {
+        updateShapeLayer(layerId) {
+            it.copy(
+                x = (it.x + dxNormalized).coerceIn(0.05f, 0.95f),
+                y = (it.y + dyNormalized).coerceIn(0.05f, 0.95f),
+            )
+        }
+    }
+
+    fun scaleShapeLayer(
+        layerId: String,
+        scaleFactor: Float,
+    ) {
+        updateShapeLayer(layerId) {
+            it.copy(
+                widthNorm = (it.widthNorm * scaleFactor).coerceIn(MIN_SHAPE_SIZE_NORM, MAX_SHAPE_SIZE_NORM),
+                heightNorm = (it.heightNorm * scaleFactor).coerceIn(MIN_SHAPE_SIZE_NORM, MAX_SHAPE_SIZE_NORM),
+            )
+        }
+    }
+
+    fun rotateShapeLayer(
+        layerId: String,
+        deltaDeg: Float,
+    ) {
+        updateShapeLayer(layerId) { layer ->
+            val raw = normalizeAngle(layer.rotationDeg + deltaDeg)
+            val snapped = if (abs(raw) <= ROTATION_SNAP_THRESHOLD_DEG) 0f else raw
+            layer.copy(rotationDeg = snapped)
+        }
+    }
+
+    fun setShapeFillColorHex(
+        layerId: String,
+        colorHex: String?,
+    ) {
+        updateShapeLayer(layerId) { it.copy(fillColorHex = colorHex) }
+    }
+
+    fun setShapeStrokeColorHex(
+        layerId: String,
+        colorHex: String?,
+    ) {
+        updateShapeLayer(layerId) { it.copy(strokeColorHex = colorHex) }
+    }
+
+    fun setShapeStrokeWidthDp(
+        layerId: String,
+        widthDp: Float,
+    ) {
+        updateShapeLayer(layerId) {
+            it.copy(strokeWidthDp = widthDp.coerceIn(MIN_STROKE_WIDTH_DP, MAX_STROKE_WIDTH_DP))
+        }
+    }
+
+    fun deleteShapeLayer(layerId: String) {
+        val currentSlide = _uiState.value.slide ?: return
+        val updated = currentSlide.copy(shapeLayers = currentSlide.shapeLayers.filterNot { it.id == layerId })
+        _uiState.update { state ->
+            state.copy(
+                slide = updated,
+                selectedShapeLayerId =
+                    if (state.selectedShapeLayerId == layerId) null else state.selectedShapeLayerId,
+            )
+        }
+        persist(updated)
+    }
+
+    /**
+     * Moves any foreground overlay (`TextLayer`, `ImageLayer`, or `ShapeLayer`) one step forward
+     * in the unified `zIndex` stack.
+     */
+    fun bringOverlayForward(overlayId: String) {
+        reorderOverlay(overlayId, delta = 1)
+    }
+
+    /**
+     * Moves any foreground overlay (`TextLayer`, `ImageLayer`, or `ShapeLayer`) one step backward
+     * in the unified `zIndex` stack.
+     */
+    fun sendOverlayBackward(overlayId: String) {
+        reorderOverlay(overlayId, delta = -1)
     }
 
     fun updateTextLayerText(
@@ -660,6 +951,54 @@ class StudioViewModel(
             val updatedLayers = current.textLayers.toMutableList()
             updatedLayers[index] = transform(updatedLayers[index])
             current.copy(textLayers = updatedLayers)
+        }
+    }
+
+    private fun updateImageLayer(
+        layerId: String,
+        transform: (ImageLayer) -> ImageLayer,
+    ) {
+        updateSlide { current ->
+            val index = current.imageLayers.indexOfFirst { it.id == layerId }
+            if (index < 0) return@updateSlide current
+            val updatedLayers = current.imageLayers.toMutableList()
+            updatedLayers[index] = transform(updatedLayers[index])
+            current.copy(imageLayers = updatedLayers)
+        }
+    }
+
+    private fun updateShapeLayer(
+        layerId: String,
+        transform: (ShapeLayer) -> ShapeLayer,
+    ) {
+        updateSlide { current ->
+            val index = current.shapeLayers.indexOfFirst { it.id == layerId }
+            if (index < 0) return@updateSlide current
+            val updatedLayers = current.shapeLayers.toMutableList()
+            updatedLayers[index] = transform(updatedLayers[index])
+            current.copy(shapeLayers = updatedLayers)
+        }
+    }
+
+    private fun reorderOverlay(
+        overlayId: String,
+        delta: Int,
+    ) {
+        updateSlide { current ->
+            val ordered = current.orderedOverlays().toMutableList()
+            val index = ordered.indexOfFirst { it.id == overlayId }
+            if (index < 0) return@updateSlide current
+            val targetIndex = (index + delta).coerceIn(0, ordered.lastIndex)
+            if (targetIndex == index) return@updateSlide current
+            val moved = ordered.removeAt(index)
+            ordered.add(targetIndex, moved)
+
+            val newZById = ordered.mapIndexed { z, item -> item.id to z }.toMap()
+            current.copy(
+                textLayers = current.textLayers.map { it.copy(zIndex = newZById[it.id] ?: it.zIndex) },
+                imageLayers = current.imageLayers.map { it.copy(zIndex = newZById[it.id] ?: it.zIndex) },
+                shapeLayers = current.shapeLayers.map { it.copy(zIndex = newZById[it.id] ?: it.zIndex) },
+            )
         }
     }
 

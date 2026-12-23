@@ -21,6 +21,8 @@ import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.RotateLeft
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -36,6 +38,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +52,7 @@ import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.GradientDirection
 import com.tinta.core.model.ProcessingPreset
 import com.tinta.core.model.ProjectOrientation
+import com.tinta.core.model.ShapeType
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextFont
 
@@ -60,7 +67,10 @@ fun StudioScreen(
     previewBitmap: Bitmap?,
     backgroundOnlyBitmap: Bitmap? = null,
     textOverlayBitmap: Bitmap? = null,
+    overlayBitmaps: Map<String, Bitmap> = emptyMap(),
     onPickPhoto: () -> Unit,
+    onAddImageOverlay: () -> Unit = {},
+    onAddShapeLayer: (ShapeType) -> Unit = {},
     onStartSolid: () -> Unit = {},
     onStartGradient: () -> Unit = {},
     onNewCanvas: () -> Unit = {},
@@ -99,16 +109,38 @@ fun StudioScreen(
     onPillColorChange: (id: String, hex: String) -> Unit = { _, _ -> },
     onOutlineColorChange: (id: String, hex: String) -> Unit = { _, _ -> },
     onDeleteTextLayer: (id: String) -> Unit,
+    onSelectImageLayer: (String?) -> Unit = {},
+    onMoveImageLayer: (id: String, dx: Float, dy: Float) -> Unit = { _, _, _ -> },
+    onScaleImageLayer: (id: String, factor: Float) -> Unit = { _, _ -> },
+    onRotateImageLayer: (id: String, deltaDeg: Float) -> Unit = { _, _ -> },
+    onResetImageLayer: (id: String) -> Unit = {},
+    onDeleteImageLayer: (id: String) -> Unit = {},
+    onSelectShapeLayer: (String?) -> Unit = {},
+    onMoveShapeLayer: (id: String, dx: Float, dy: Float) -> Unit = { _, _, _ -> },
+    onScaleShapeLayer: (id: String, factor: Float) -> Unit = { _, _ -> },
+    onRotateShapeLayer: (id: String, deltaDeg: Float) -> Unit = { _, _ -> },
+    onShapeFillColorChange: (id: String, hex: String?) -> Unit = { _, _ -> },
+    onShapeStrokeColorChange: (id: String, hex: String?) -> Unit = { _, _ -> },
+    onShapeStrokeWidthChange: (id: String, widthDp: Float) -> Unit = { _, _ -> },
+    onDeleteShapeLayer: (id: String) -> Unit = {},
+    onBringOverlayForward: (id: String) -> Unit = {},
+    onSendOverlayBackward: (id: String) -> Unit = {},
     onAddToSlideshow: () -> Unit,
     onReviewAndUpload: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var showAddShapeDialog by remember { mutableStateOf(false) }
     val slide = uiState.slide
     val hasSlide = slide != null
     val selectedLayer = uiState.selectedTextLayer
+    val selectedImageLayer = uiState.selectedImageLayer
+    val selectedShapeLayer = uiState.selectedShapeLayer
     val isEditingText = selectedLayer != null
-    val isEditingBackground = uiState.isEditingBackground && slide != null && !isEditingText
-    val isFocusedMode = isEditingText || isEditingBackground
+    val isEditingImageOverlay = selectedImageLayer != null
+    val isEditingShape = selectedShapeLayer != null
+    val isEditingBackground =
+        uiState.isEditingBackground && slide != null && !isEditingText && !isEditingImageOverlay && !isEditingShape
+    val isFocusedMode = isEditingText || isEditingImageOverlay || isEditingShape || isEditingBackground
 
     Column(
         modifier =
@@ -142,6 +174,11 @@ fun StudioScreen(
                 orientation = uiState.orientation,
                 textLayers = slide?.textLayers.orEmpty(),
                 selectedTextLayerId = uiState.selectedTextLayerId,
+                imageLayers = slide?.imageLayers.orEmpty(),
+                selectedImageLayerId = uiState.selectedImageLayerId,
+                shapeLayers = slide?.shapeLayers.orEmpty(),
+                selectedShapeLayerId = uiState.selectedShapeLayerId,
+                overlayBitmaps = overlayBitmaps,
                 onPickPhoto = onPickPhoto,
                 onStartSolid = onStartSolid,
                 onStartGradient = onStartGradient,
@@ -152,6 +189,14 @@ fun StudioScreen(
                 onMoveTextLayer = onMoveTextLayer,
                 onScaleTextLayer = onScaleTextLayer,
                 onRotateTextLayer = onRotateTextLayer,
+                onSelectImageLayer = onSelectImageLayer,
+                onMoveImageLayer = onMoveImageLayer,
+                onScaleImageLayer = onScaleImageLayer,
+                onRotateImageLayer = onRotateImageLayer,
+                onSelectShapeLayer = onSelectShapeLayer,
+                onMoveShapeLayer = onMoveShapeLayer,
+                onScaleShapeLayer = onScaleShapeLayer,
+                onRotateShapeLayer = onRotateShapeLayer,
                 modifier =
                     if (uiState.orientation.isLandscape) {
                         Modifier.fillMaxWidth()
@@ -171,8 +216,34 @@ fun StudioScreen(
                     onColorChange = { onColorChange(selectedLayer.id, it) },
                     onPillColorChange = { onPillColorChange(selectedLayer.id, it) },
                     onOutlineColorChange = { onOutlineColorChange(selectedLayer.id, it) },
+                    onBringForward = { onBringOverlayForward(selectedLayer.id) },
+                    onSendBackward = { onSendOverlayBackward(selectedLayer.id) },
                     onDone = onDoneEditingText,
                     onDelete = { onDeleteTextLayer(selectedLayer.id) },
+                )
+            }
+
+            isEditingImageOverlay -> {
+                ImageOverlayControls(
+                    layer = selectedImageLayer,
+                    onBringForward = { onBringOverlayForward(selectedImageLayer.id) },
+                    onSendBackward = { onSendOverlayBackward(selectedImageLayer.id) },
+                    onReset = { onResetImageLayer(selectedImageLayer.id) },
+                    onDone = onDoneEditingText,
+                    onDelete = { onDeleteImageLayer(selectedImageLayer.id) },
+                )
+            }
+
+            isEditingShape -> {
+                ShapeOverlayControls(
+                    layer = selectedShapeLayer,
+                    onFillColorChange = { onShapeFillColorChange(selectedShapeLayer.id, it) },
+                    onStrokeColorChange = { onShapeStrokeColorChange(selectedShapeLayer.id, it) },
+                    onStrokeWidthChange = { onShapeStrokeWidthChange(selectedShapeLayer.id, it) },
+                    onBringForward = { onBringOverlayForward(selectedShapeLayer.id) },
+                    onSendBackward = { onSendOverlayBackward(selectedShapeLayer.id) },
+                    onDone = onDoneEditingText,
+                    onDelete = { onDeleteShapeLayer(selectedShapeLayer.id) },
                 )
             }
 
@@ -248,6 +319,20 @@ fun StudioScreen(
                         Icon(
                             imageVector = Icons.Rounded.TextFields,
                             contentDescription = "Add text",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    IconButton(onClick = onAddImageOverlay) {
+                        Icon(
+                            imageVector = Icons.Rounded.AddPhotoAlternate,
+                            contentDescription = "Add image overlay",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    IconButton(onClick = { showAddShapeDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Category,
+                            contentDescription = "Add shape",
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
@@ -327,6 +412,16 @@ fun StudioScreen(
                 }
             }
         }
+    }
+
+    if (showAddShapeDialog) {
+        AddShapeDialog(
+            onDismiss = { showAddShapeDialog = false },
+            onSelectShape = { shapeType ->
+                showAddShapeDialog = false
+                onAddShapeLayer(shapeType)
+            },
+        )
     }
 
     if (uiState.showNewCanvasConfirmDialog) {

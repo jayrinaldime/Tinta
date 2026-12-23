@@ -73,6 +73,7 @@ fun ColorPickerDialog(
     onDismiss: () -> Unit,
     onColorSelected: (String) -> Unit,
     title: String = "Text color",
+    onClear: (() -> Unit)? = null,
 ) {
     val initialHsv =
         remember(initialHex) {
@@ -214,8 +215,15 @@ fun ColorPickerDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onClear != null) {
+                    TextButton(onClick = onClear) {
+                        Text("None")
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
             }
         },
     )

@@ -3,8 +3,11 @@ package com.tinta.core.storage
 import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.CropTransform
 import com.tinta.core.model.GradientDirection
+import com.tinta.core.model.ImageLayer
 import com.tinta.core.model.MAX_SWITCH_INTERVAL_SEC
 import com.tinta.core.model.MIN_SWITCH_INTERVAL_SEC
+import com.tinta.core.model.ShapeLayer
+import com.tinta.core.model.ShapeType
 import com.tinta.core.model.SlideItem
 import com.tinta.core.model.SlideshowConfig
 import com.tinta.core.model.TargetDeviceSpec
@@ -291,5 +294,61 @@ class ProjectRepositoryTest {
             CanvasBackground.gradient(listOf("#FF0000", "#0000FF"), GradientDirection.DIAGONAL_TR_BL),
             loaded.slides[1].effectiveBackground,
         )
+    }
+
+    @Test
+    fun overlayAssetsPersistDuplicateAndCleanUpWhenUnreferenced() {
+        val repo = ProjectRepository(tempFolder.newFolder("projects"))
+        val project = repo.createProject("Designs")
+
+        val sharedAsset = "${ProjectRepository.OVERLAY_PREFIX}shared.png"
+        val uniqueAsset = "${ProjectRepository.OVERLAY_PREFIX}unique.png"
+        val sharedFile = repo.overlayAssetFile(project.id, sharedAsset)
+        val uniqueFile = repo.overlayAssetFile(project.id, uniqueAsset)
+        sharedFile.parentFile?.mkdirs()
+        sharedFile.writeBytes(byteArrayOf(1, 2, 3))
+        uniqueFile.writeBytes(byteArrayOf(4, 5, 6))
+
+        val slide1 =
+            SlideItem(
+                label = "Slide 1",
+                sourceWidth = 552,
+                sourceHeight = 768,
+                imageLayers =
+                    listOf(
+                        ImageLayer(assetFileName = sharedAsset, zIndex = 0),
+                        ImageLayer(assetFileName = uniqueAsset, zIndex = 1),
+                    ),
+                shapeLayers =
+                    listOf(
+                        ShapeLayer(type = ShapeType.ARROW, strokeColorHex = "#FF0000", zIndex = 2),
+                    ),
+            )
+        val slide2 =
+            SlideItem(
+                label = "Slide 2",
+                sourceWidth = 552,
+                sourceHeight = 768,
+                imageLayers = listOf(ImageLayer(assetFileName = sharedAsset, zIndex = 0)),
+            )
+        repo.saveSlide(project.id, slide1)
+        repo.saveSlide(project.id, slide2)
+
+        // Duplicate project clones overlay PNGs under fresh names
+        val duplicated = repo.duplicateProject(project.id, "Designs Copy")
+        val dupSlide1 = duplicated.slides[0]
+        assertEquals(2, dupSlide1.imageLayers.size)
+        assertEquals(1, dupSlide1.shapeLayers.size)
+        assertTrue(repo.overlayAssetFile(duplicated.metadata.id, dupSlide1.imageLayers[0].assetFileName).isFile)
+        assertTrue(repo.overlayAssetFile(duplicated.metadata.id, dupSlide1.imageLayers[1].assetFileName).isFile)
+
+        // Deleting slide1 removes uniqueAsset but keeps sharedAsset (still referenced by slide2)
+        assertTrue(repo.deleteSlide(project.id, slide1.id))
+        assertFalse(uniqueFile.exists())
+        assertTrue(sharedFile.exists())
+
+        // Deleting slide2 now removes sharedAsset as well
+        assertTrue(repo.deleteSlide(project.id, slide2.id))
+        assertFalse(sharedFile.exists())
     }
 }
