@@ -39,6 +39,10 @@ android {
         versionCode = injectedVersionCode
         versionName = injectedVersionName
 
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -57,7 +61,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -78,6 +83,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

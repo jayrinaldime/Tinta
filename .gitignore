@@ -10,6 +10,8 @@ epics/
 # Local secrets & device identifiers
 .env
 data/
+*.jks
+*.keystore
 
 # Android / Gradle local files
 android/local.properties
