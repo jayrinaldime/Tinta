@@ -76,11 +76,24 @@ data class DisplayProfile(
     val lastStoredCount: Int? = null,
 )
 
+enum class ProjectOrientation { PORTRAIT, LANDSCAPE_CW, LANDSCAPE_CCW }
+enum class GradientDirection { VERTICAL, HORIZONTAL, DIAGONAL_TL_BR, DIAGONAL_TR_BL }
+
+sealed interface CanvasBackground {
+    data object Photo : CanvasBackground
+    data class Solid(val colorHex: String = "#FFFFFF") : CanvasBackground
+    data class Gradient(
+        val colorsHex: List<String>, // 2 to 4 stops
+        val direction: GradientDirection = GradientDirection.VERTICAL,
+    ) : CanvasBackground
+}
+
 data class ProjectMetadata(         // Stored in project.json
     val schemaVersion: Int = 1,
     val id: String,                 // UUID
     val name: String,               // Non-empty for saved projects
     val targetDevice: TargetDeviceSpec = TargetDeviceSpec(),
+    val orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     val createdAtEpochMs: Long,
     val updatedAtEpochMs: Long,
 )
@@ -95,13 +108,16 @@ data class SlideItem(               // Stored in slides/<slide-uuid>.json
     val schemaVersion: Int = 1,
     val id: String,                 // UUID (never an index)
     val label: String,
-    val sourceFile: String,         // "<slide-uuid>.jpg" (copied original)
+    val sourceFile: String? = null, // "<slide-uuid>.jpg" (null for solid/gradient signboards)
     val thumbFile: String,          // "<slide-uuid>.thumb.png"
-    val sourceWidth: Int,
-    val sourceHeight: Int,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
+    val background: CanvasBackground? = null, // null defaults to Photo for v1.0 compatibility
     val transform: CropTransform = CropTransform(),
     val adjustments: ImageAdjustments = ImageAdjustments(),
     val textLayers: List<TextLayer> = emptyList(),
+    val imageLayers: List<ImageLayer> = emptyList(), // Epic 10 foreground image overlays
+    val shapeLayers: List<ShapeLayer> = emptyList(), // Epic 10 basic vector shapes
 )
 
 data class CropTransform(
@@ -121,6 +137,34 @@ data class TextLayer(
     val font: TextFont = TextFont.MEME,
     val colorHex: String = "#FFFFFF",
     val style: TextBoxStyle = TextBoxStyle.OUTLINE,
+    val pillColorHex: String? = null,    // Custom Pill fill color (null = auto contrast)
+    val outlineColorHex: String? = null, // Custom Outline stroke color (null = auto contrast)
+)
+
+data class ImageLayer(              // Epic 10 foreground design overlay (logo, sticker, QR)
+    val id: String,                 // UUID
+    val assetFileName: String,      // Scoped local file inside project folder
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    val scale: Float = 0.4f,
+    val rotationDeg: Float = 0f,
+    val zIndex: Int = 0,
+)
+
+enum class ShapeType { RECTANGLE, ROUNDED_RECT, CIRCLE, TRIANGLE, LINE, ARROW }
+
+data class ShapeLayer(              // Epic 10 basic geometric shapes for signboards & graphic art
+    val id: String,                 // UUID
+    val type: ShapeType = ShapeType.ROUNDED_RECT,
+    val x: Float = 0.5f,            // Normalized 0..1 center
+    val y: Float = 0.5f,
+    val widthNorm: Float = 0.4f,    // Normalized width/height on canvas
+    val heightNorm: Float = 0.25f,
+    val rotationDeg: Float = 0f,
+    val fillColorHex: String? = "#DFB456",   // null = unfilled / transparent interior
+    val strokeColorHex: String? = "#1C2327", // null = borderless
+    val strokeWidthDp: Float = 3f,           // Line / border thickness
+    val zIndex: Int = 0,
 )
 
 enum class TextFont { MEME, CLEAN, SERIF, CUTE, MONO }
@@ -231,25 +275,26 @@ enum class TextBoxStyle { OUTLINE, PILL, PLAIN }
 
 ```mermaid
 flowchart LR
-    src["Source Bitmap + CropTransform"] --> crop["Render 552×768 Canvas"]
-    crop --> opt["Adjustments / cC() Optimizer"]
-    text["TextLayers + Emojis"] --> comp["Composite Full-Color Layers"]
+    bg["Background (Photo + CropTransform, Solid, or 2-4 Stop Gradient)"] --> canvas["Render Logical Canvas (552×768 or 768×552)"]
+    canvas --> opt["Adjustments / cC() Optimizer"]
+    overlays["TextLayers + Emojis + ImageLayers"] --> comp["Composite Full-Color Layers"]
     opt --> comp
     comp --> dither["Single 6-Color Quantize & Dither (FS / Atkinson / None)"]
     dither --> prev["Physical Pigment Preview Bitmap"]
-    dither --> pack["Column-Major 4 bpp Packer (211,968 B)"]
+    dither --> rot["Auto-Rotate 90° CW/CCW if Landscape → 552×768"]
+    rot --> pack["Column-Major 4 bpp Packer (211,968 B)"]
     pack --> pkts["512 × AC 02 Packets (418 B each)"]
-    crop --> orig["Original Crop Bitmap"]
-    text --> orig
+    canvas --> orig["Original Background Bitmap"]
+    overlays --> orig
 ```
 
-- **Why composite text & emojis *before* dithering?** Drawing text and **emojis** onto the adjusted full-color image *before* a single `EInkDitherer.quantize(...)` pass lets colorful emojis dither naturally into the 6-color E-Ink palette instead of being flat-thresholded. Matching exact hardware palette text colors to the active quantization palette keeps pure text sharp with zero error bleeding, while halving quantization work (1 pass instead of 2).
-- **Compare Original Parity:** Text and emoji layers are also drawn onto the un-dithered `originalCroppedBitmap` in true sRGB colors so toggling **Compare Original** never hides user-added text.
+- **Why composite text & emojis *before* dithering?** Drawing text, **emojis**, and foreground design overlays onto the adjusted full-color background *before* a single `EInkDitherer.quantize(...)` pass lets colorful emojis and stickers dither naturally into the 6-color E-Ink palette instead of being flat-thresholded. Matching exact hardware palette text colors to the active quantization palette keeps pure text sharp with zero error bleeding, while halving quantization work (1 pass instead of 2).
+- **Decoupled Live Photo Pan/Zoom:** During active drag/pinch gestures on `EInkBezelCanvas`, the GPU `graphicsLayer` transform applies **only** to the photo background layer while text and foreground design overlays remain pinned independently at their canvas coordinates; on finger lift, the settle pass re-composites and dithers.
+- **Compare Original Parity:** Text, emoji, and foreground design layers are also drawn onto the un-dithered `originalCroppedBitmap` in true sRGB colors so toggling **Compare Original** never hides user-added overlays.
 - **Interactive Framing & Exact Selection Bounds:**
-  - `EInkBezelCanvas` applies live pinch-to-zoom and pan deltas via GPU `graphicsLayer` while fingers are down, committing the transform on lift.
-  - `MainActivity` runs a `snapshotFlow().conflate()` fast half-res preview loop (never cancelled mid-frame) followed by a `140ms`-debounced full `552 × 768` settle render, JSON save, and `.thumb.png` cache write (zero disk I/O during drag frames).
+  - `MainActivity` runs a `snapshotFlow().conflate()` fast half-res preview loop (never cancelled mid-frame) followed by a `140ms`-debounced full-resolution settle render, JSON save, and `.thumb.png` cache write (zero disk I/O during drag frames).
   - The orange selection outline and tap hit target measure the exact same `StaticLayout` parameters as `EInkPreviewRenderer.drawTextLayer` for 1:1 visual alignment.
-- **Focused Text Editing Layout:** When a text layer is selected in Studio, presets, **Tune**, **Slideshow**, **Review & Upload**, and the floating **Studio / Slideshow** nav pill hide so the canvas remains full size and `TextOverlayControls` sits cleanly at the lower part of the screen.
+- **Focused Select-to-Inspect Modes:** Selecting either a text layer, the image/background canvas, or a foreground design overlay keeps the canvas full size and hides the upper framing toolbar, **+ Slideshow**, **Review & Upload**, and the floating **Studio / Slideshow** nav pill, placing only the active element's properties and a **Done (`✓`)** button in the lower area.
 - **Adaptive Launcher Icon:** Borderless VectorDrawable (`ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`) using the exact splash screen palette (`#0F1316`, `#F0ECE1`, `#DFB456`, `#C8614B`, `#678E75`, `#4A79A5`, `#3A648E`, `#1C2327`).
 - **Bundled Multilingual Fonts (`:feature-studio/res/font/`):**
   - `dela_gothic_one.ttf` (**Meme** — EN + full JP)
