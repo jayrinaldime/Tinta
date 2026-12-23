@@ -26,12 +26,14 @@ RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
 
 ARG ANDROID_COMPILE_SDK=37.0
 ARG ANDROID_BUILD_TOOLS=37.0.0
+ARG ANDROID_EXTRA_BUILD_TOOLS=36.0.0
 
 RUN yes | sdkmanager --licenses >/dev/null \
     && sdkmanager \
        "platform-tools" \
        "platforms;android-${ANDROID_COMPILE_SDK}" \
        "build-tools;${ANDROID_BUILD_TOOLS}" \
+       "build-tools;${ANDROID_EXTRA_BUILD_TOOLS}" \
     && chmod -R a+rX "${ANDROID_HOME}"
 
 WORKDIR /workspace/android
