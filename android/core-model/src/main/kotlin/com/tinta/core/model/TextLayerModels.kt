@@ -36,4 +36,6 @@ data class TextLayer(
     val font: TextFont = TextFont.MEME,
     val colorHex: String = "#FFFFFF",
     val style: TextBoxStyle = TextBoxStyle.OUTLINE,
+    val pillColorHex: String? = null,
+    val outlineColorHex: String? = null,
 )

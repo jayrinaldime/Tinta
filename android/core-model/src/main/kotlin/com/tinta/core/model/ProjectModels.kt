@@ -134,6 +134,74 @@ data class SlideshowConfig(
         slideOrder.activeSlidesForUpload(maxSlideshowSlots)
 }
 
+const val MIN_GRADIENT_STOPS: Int = 2
+const val MAX_GRADIENT_STOPS: Int = 4
+
+@Serializable
+enum class GradientDirection(
+    val label: String,
+) {
+    VERTICAL("Vertical"),
+    HORIZONTAL("Horizontal"),
+    DIAGONAL_TL_BR("Diagonal ↘"),
+    DIAGONAL_TR_BL("Diagonal ↙"),
+}
+
+/**
+ * Base canvas background for a slide.
+ *
+ * Defaults to [Photo] when [SlideItem.background] is `null` so v1.0 JSON files stay 100% compatible.
+ */
+@Serializable
+sealed interface CanvasBackground {
+    @Serializable
+    data object Photo : CanvasBackground
+
+    @Serializable
+    data class Solid(
+        val colorHex: String = "#FFFFFF",
+    ) : CanvasBackground
+
+    @Serializable
+    data class Gradient(
+        val colorsHex: List<String> = DEFAULT_GRADIENT_COLORS,
+        val direction: GradientDirection = GradientDirection.VERTICAL,
+    ) : CanvasBackground {
+        /**
+         * Returns between [MIN_GRADIENT_STOPS] and [MAX_GRADIENT_STOPS] stops so rendering is always
+         * deterministic even if a JSON payload contains too few or too many entries.
+         */
+        fun clampedColors(): List<String> = clampGradientStops(colorsHex)
+    }
+
+    companion object {
+        val DEFAULT_GRADIENT_COLORS: List<String> = listOf("#FFFF00", "#FF0000")
+
+        /**
+         * Creates a validated [Gradient] with stop count clamped to `2..4`.
+         */
+        fun gradient(
+            colorsHex: List<String>,
+            direction: GradientDirection = GradientDirection.VERTICAL,
+        ): Gradient =
+            Gradient(
+                colorsHex = clampGradientStops(colorsHex),
+                direction = direction,
+            )
+
+        /**
+         * Clamps any stop list into `2..4` hex strings.
+         */
+        fun clampGradientStops(colorsHex: List<String>): List<String> =
+            when {
+                colorsHex.isEmpty() -> DEFAULT_GRADIENT_COLORS
+                colorsHex.size == 1 -> listOf(colorsHex[0], colorsHex[0])
+                colorsHex.size > MAX_GRADIENT_STOPS -> colorsHex.take(MAX_GRADIENT_STOPS)
+                else -> colorsHex
+            }
+    }
+}
+
 /**
  * Stored in `slides/<slide-uuid>.json`.
  */
@@ -149,4 +217,17 @@ data class SlideItem(
     val transform: CropTransform = CropTransform(),
     val adjustments: ImageAdjustments = ImageAdjustments(),
     val textLayers: List<TextLayer> = emptyList(),
-)
+    val background: CanvasBackground? = null,
+) {
+    /**
+     * Effective background, treating legacy `null` values as [CanvasBackground.Photo].
+     */
+    val effectiveBackground: CanvasBackground
+        get() = background ?: CanvasBackground.Photo
+
+    /**
+     * True when this slide uses a photo background rather than a solid/gradient signboard.
+     */
+    val usesPhotoBackground: Boolean
+        get() = effectiveBackground is CanvasBackground.Photo
+}

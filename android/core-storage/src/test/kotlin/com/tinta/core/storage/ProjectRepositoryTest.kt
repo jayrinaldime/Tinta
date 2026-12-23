@@ -1,6 +1,8 @@
 package com.tinta.core.storage
 
+import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.CropTransform
+import com.tinta.core.model.GradientDirection
 import com.tinta.core.model.MAX_SWITCH_INTERVAL_SEC
 import com.tinta.core.model.MIN_SWITCH_INTERVAL_SEC
 import com.tinta.core.model.SlideItem
@@ -248,5 +250,46 @@ class ProjectRepositoryTest {
 
         assertEquals(2, ImageDownsampleMath.calculateInSampleSize(4096, 3072, 2048))
         assertEquals(1, ImageDownsampleMath.calculateInSampleSize(1500, 1000, 2048))
+    }
+
+    @Test
+    fun savesAndReloadsPhotolessSignboardSlides() {
+        val repo = ProjectRepository(tempFolder.newFolder("projects"))
+        val project = repo.createProject("Signboards")
+        val solidSlide =
+            SlideItem(
+                label = "Solid Sign",
+                sourceWidth = 552,
+                sourceHeight = 768,
+                background = CanvasBackground.Solid("#FFFF00"),
+                textLayers = listOf(TextLayer(text = "IN A MEETING")),
+            )
+        val gradientSlide =
+            SlideItem(
+                label = "Gradient Sign",
+                sourceWidth = 552,
+                sourceHeight = 768,
+                background =
+                    CanvasBackground.gradient(
+                        colorsHex = listOf("#FF0000", "#0000FF"),
+                        direction = GradientDirection.DIAGONAL_TR_BL,
+                    ),
+                textLayers = listOf(TextLayer(text = "OPEN")),
+            )
+
+        // Persist without creating any .jpg source files on disk
+        repo.saveSlide(project.id, solidSlide)
+        repo.saveSlide(project.id, gradientSlide)
+
+        assertFalse(repo.slideSourceFile(project.id, solidSlide).exists())
+        assertFalse(repo.slideSourceFile(project.id, gradientSlide).exists())
+
+        val loaded = requireNotNull(repo.loadProject(project.id))
+        assertEquals(2, loaded.slides.size)
+        assertEquals(CanvasBackground.Solid("#FFFF00"), loaded.slides[0].effectiveBackground)
+        assertEquals(
+            CanvasBackground.gradient(listOf("#FF0000", "#0000FF"), GradientDirection.DIAGONAL_TR_BL),
+            loaded.slides[1].effectiveBackground,
+        )
     }
 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,8 +33,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Gradient
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,10 +83,16 @@ private val BezelShadowColor = Color(0x331C2327)
 @Composable
 fun EInkBezelCanvas(
     previewBitmap: Bitmap?,
-    hasPhoto: Boolean,
+    backgroundOnlyBitmap: Bitmap? = null,
+    textOverlayBitmap: Bitmap? = null,
+    hasSlide: Boolean,
+    usesPhotoBackground: Boolean = true,
     textLayers: List<TextLayer>,
     selectedTextLayerId: String?,
     onPickPhoto: () -> Unit,
+    onStartSolid: () -> Unit = {},
+    onStartGradient: () -> Unit = {},
+    onCanvasTap: () -> Unit = {},
     onTransformDelta: (scaleFactor: Float, panDx: Float, panDy: Float) -> Unit,
     onDoubleTapReset: () -> Unit,
     onSelectTextLayer: (String?) -> Unit,
@@ -91,8 +102,12 @@ fun EInkBezelCanvas(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    // GPU-accelerated live gesture deltas applied directly via graphicsLayer at 60/120 FPS
-    // while fingers are down, then committed to the E-Ink renderer on lift.
+    val latestOnCanvasTap by rememberUpdatedState(onCanvasTap)
+    val latestOnSelectTextLayer by rememberUpdatedState(onSelectTextLayer)
+    val latestOnTransformDelta by rememberUpdatedState(onTransformDelta)
+    val latestOnDoubleTapReset by rememberUpdatedState(onDoubleTapReset)
+    // GPU-accelerated live gesture deltas applied directly via graphicsLayer ONLY to the photo
+    // background layer while fingers are down, keeping text overlays completely stationary.
     var liveScale by remember { mutableFloatStateOf(1f) }
     var livePanX by remember { mutableFloatStateOf(0f) }
     var livePanY by remember { mutableFloatStateOf(0f) }
@@ -128,7 +143,7 @@ fun EInkBezelCanvas(
                     .background(EmptyScreenBg)
                     .border(1.dp, BezelInnerBorder, RoundedCornerShape(4.dp))
                     .then(
-                        if (hasPhoto && selectedTextLayerId == null) {
+                        if (hasSlide && usesPhotoBackground && selectedTextLayerId == null) {
                             Modifier
                                 .pointerInput(Unit) {
                                     awaitEachGesture {
@@ -153,7 +168,7 @@ fun EInkBezelCanvas(
                                         } while (event.changes.any { it.pressed })
                                         isGesturing = false
                                         if (accZoom != 1f || accPanX != 0f || accPanY != 0f) {
-                                            onTransformDelta(
+                                            latestOnTransformDelta(
                                                 accZoom,
                                                 accPanX / size.width.coerceAtLeast(1),
                                                 accPanY / size.height.coerceAtLeast(1),
@@ -166,14 +181,25 @@ fun EInkBezelCanvas(
                                             liveScale = 1f
                                             livePanX = 0f
                                             livePanY = 0f
-                                            onDoubleTapReset()
+                                            latestOnDoubleTapReset()
                                         },
-                                        onTap = { onSelectTextLayer(null) },
+                                        onTap = {
+                                            latestOnSelectTextLayer(null)
+                                            latestOnCanvasTap()
+                                        },
                                     )
                                 }
-                        } else if (hasPhoto) {
-                            Modifier.pointerInput(Unit) {
-                                detectTapGestures(onTap = { onSelectTextLayer(null) })
+                        } else if (hasSlide) {
+                            Modifier.pointerInput(selectedTextLayerId, usesPhotoBackground) {
+                                detectTapGestures(
+                                    onTap = {
+                                        if (selectedTextLayerId != null) {
+                                            latestOnSelectTextLayer(null)
+                                        } else {
+                                            latestOnCanvasTap()
+                                        }
+                                    },
+                                )
                             }
                         } else {
                             Modifier.clickable(onClick = onPickPhoto)
@@ -183,12 +209,18 @@ fun EInkBezelCanvas(
             val canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
             val canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-            if (!hasPhoto) {
-                EmptyStudioPrompt(modifier = Modifier.fillMaxSize())
-            } else if (previewBitmap != null) {
+            if (!hasSlide) {
+                EmptyStudioPrompt(
+                    onPickPhoto = onPickPhoto,
+                    onStartSolid = onStartSolid,
+                    onStartGradient = onStartGradient,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (isGesturing && backgroundOnlyBitmap != null && textOverlayBitmap != null) {
+                // Decoupled gesture mode: ONLY the photo layer transforms; text stays pinned.
                 Image(
-                    bitmap = previewBitmap.asImageBitmap(),
-                    contentDescription = "E-Ink preview",
+                    bitmap = backgroundOnlyBitmap.asImageBitmap(),
+                    contentDescription = "E-Ink photo background",
                     contentScale = ContentScale.FillBounds,
                     modifier =
                         Modifier
@@ -200,10 +232,37 @@ fun EInkBezelCanvas(
                                 translationY = livePanY
                             },
                 )
+                Image(
+                    bitmap = textOverlayBitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (previewBitmap != null) {
+                Image(
+                    bitmap = previewBitmap.asImageBitmap(),
+                    contentDescription = "E-Ink preview",
+                    contentScale = ContentScale.FillBounds,
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (usesPhotoBackground && isGesturing) {
+                                    Modifier.graphicsLayer {
+                                        scaleX = liveScale
+                                        scaleY = liveScale
+                                        translationX = livePanX
+                                        translationY = livePanY
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                )
             }
 
             // Interactive text layer selection overlays & drag/pinch/rotate handles
-            if (hasPhoto) {
+            if (hasSlide) {
                 textLayers.forEach { layer ->
                     val isSelected = layer.id == selectedTextLayerId
                     if (isSelected) {
@@ -230,9 +289,14 @@ fun EInkBezelCanvas(
 }
 
 @Composable
-private fun EmptyStudioPrompt(modifier: Modifier = Modifier) {
+private fun EmptyStudioPrompt(
+    onPickPhoto: () -> Unit,
+    onStartSolid: () -> Unit,
+    onStartGradient: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(
-        modifier = modifier.padding(24.dp),
+        modifier = modifier.padding(20.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -240,23 +304,79 @@ private fun EmptyStudioPrompt(modifier: Modifier = Modifier) {
             imageVector = Icons.Rounded.AddPhotoAlternate,
             contentDescription = null,
             tint = Color(0xFF4B5563),
-            modifier = Modifier.size(48.dp),
+            modifier = Modifier.size(44.dp),
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = "Tap to pick a photo",
             color = Color(0xFF2E2931),
-            fontSize = 16.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Frame with pinch & drag.\nAdd crisp text or memes.",
+            text = "Or start a signboard:",
             color = Color(0xFF5A5650),
             fontSize = 12.sp,
             textAlign = TextAlign.Center,
         )
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                onClick = onStartSolid,
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFFF5F2EA),
+                modifier = Modifier.border(1.dp, BezelInnerBorder, RoundedCornerShape(10.dp)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Palette,
+                        contentDescription = null,
+                        tint = Color(0xFF2E2931),
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Solid",
+                        color = Color(0xFF2E2931),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            Surface(
+                onClick = onStartGradient,
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFFF5F2EA),
+                modifier = Modifier.border(1.dp, BezelInnerBorder, RoundedCornerShape(10.dp)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Gradient,
+                        contentDescription = null,
+                        tint = Color(0xFF2E2931),
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Gradient",
+                        color = Color(0xFF2E2931),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
     }
 }
 

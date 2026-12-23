@@ -131,17 +131,24 @@ object EInkDitherer {
             var x = startX
             while (x != endX) {
                 val idx = row + x
-                val r = clampByte(bufR[idx])
-                val g = clampByte(bufG[idx])
-                val b = clampByte(bufB[idx])
-                val ci = EInkPalette.nearestIndex(palette, r, g, b, weighted = true)
+                val r = bufR[idx]
+                val g = bufG[idx]
+                val b = bufB[idx]
+                val ci =
+                    EInkPalette.nearestIndex(
+                        palette = palette,
+                        r = r.toInt(),
+                        g = g.toInt(),
+                        b = b.toInt(),
+                        weighted = true,
+                    )
                 val pr = palette[ci][0]
                 val pg = palette[ci][1]
                 val pb = palette[ci][2]
                 indices[idx] = ci
-                val er = ((r - pr) * damp).toInt()
-                val eg = ((g - pg) * damp).toInt()
-                val eb = ((b - pb) * damp).toInt()
+                val er = (r - pr) * damp
+                val eg = (g - pg) * damp
+                val eb = (b - pb) * damp
                 diffuse(bufR, bufG, bufB, width, height, x + direction, y, er, eg, eb, 7.0 / 16.0)
                 diffuse(bufR, bufG, bufB, width, height, x - direction, y + 1, er, eg, eb, 3.0 / 16.0)
                 diffuse(bufR, bufG, bufB, width, height, x, y + 1, er, eg, eb, 5.0 / 16.0)
@@ -159,16 +166,16 @@ object EInkDitherer {
         height: Int,
         nx: Int,
         ny: Int,
-        er: Int,
-        eg: Int,
-        eb: Int,
+        er: Double,
+        eg: Double,
+        eb: Double,
         weight: Double,
     ) {
         if (nx in 0 until width && ny in 0 until height) {
             val nIdx = ny * width + nx
-            bufR[nIdx] = clampByte(bufR[nIdx] + er * weight).toDouble()
-            bufG[nIdx] = clampByte(bufG[nIdx] + eg * weight).toDouble()
-            bufB[nIdx] = clampByte(bufB[nIdx] + eb * weight).toDouble()
+            bufR[nIdx] += er * weight
+            bufG[nIdx] += eg * weight
+            bufB[nIdx] += eb * weight
         }
     }
 

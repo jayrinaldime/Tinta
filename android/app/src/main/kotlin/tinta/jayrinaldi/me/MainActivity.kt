@@ -70,6 +70,7 @@ import com.tinta.core.eink.ColumnMajorPacker
 import com.tinta.core.eink.EInkDitherer
 import com.tinta.core.eink.EInkPalette
 import com.tinta.core.eink.TestCardGenerator
+import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.DEFAULT_MAX_SLIDESHOW_SLOTS
 import com.tinta.core.model.DisplayProfile
 import com.tinta.core.model.DitherAlgorithm
@@ -91,6 +92,7 @@ import com.tinta.feature.displays.FirstRunDisplayScreen
 import com.tinta.feature.slideshow.SlideshowScreen
 import com.tinta.feature.slideshow.SlideshowViewModel
 import com.tinta.feature.studio.EInkPreviewRenderer
+import com.tinta.feature.studio.NewCanvasOutcome
 import com.tinta.feature.studio.RenderedEInkResult
 import com.tinta.feature.studio.StudioScreen
 import com.tinta.feature.studio.StudioViewModel
@@ -716,9 +718,14 @@ private fun TintaAppShell(
                         val activeSlides = slideshowState.slides.activeSlidesForUpload(spec.maxSlideshowSlots)
                         val packedList =
                             activeSlides.mapNotNull { slide ->
-                                val srcFile = File(dir, slide.sourceFile)
-                                if (!srcFile.isFile) return@mapNotNull null
-                                val bmp = BitmapFactory.decodeFile(srcFile.absolutePath) ?: return@mapNotNull null
+                                val bmp =
+                                    if (slide.usesPhotoBackground) {
+                                        val srcFile = File(dir, slide.sourceFile)
+                                        if (!srcFile.isFile) return@mapNotNull null
+                                        BitmapFactory.decodeFile(srcFile.absolutePath) ?: return@mapNotNull null
+                                    } else {
+                                        null
+                                    }
                                 val rendered =
                                     EInkPreviewRenderer.render(
                                         context = context,
@@ -726,10 +733,11 @@ private fun TintaAppShell(
                                         transform = slide.transform,
                                         adjustments = slide.adjustments,
                                         textLayers = slide.textLayers,
+                                        background = slide.effectiveBackground,
                                         targetWidth = spec.width,
                                         targetHeight = spec.height,
                                     )
-                                bmp.recycle()
+                                bmp?.recycle()
                                 rendered.packForHardware(spec.width, spec.height)
                             }
                         if (packedList.isEmpty()) {
@@ -772,7 +780,7 @@ private fun TintaAppShell(
         snapshotFlow {
             val bmp = sourceBitmap
             val slide = studioState.slide
-            if (bmp != null && slide != null) bmp to slide else null
+            if (slide != null && (bmp != null || !slide.usesPhotoBackground)) bmp to slide else null
         }.filterNotNull()
             .conflate()
             .collect { (bmp, slide) ->
@@ -784,6 +792,7 @@ private fun TintaAppShell(
                             transform = slide.transform,
                             adjustments = slide.adjustments,
                             textLayers = slide.textLayers,
+                            background = slide.effectiveBackground,
                             previewScaleDivisor = 2,
                         )
                     }
@@ -794,12 +803,14 @@ private fun TintaAppShell(
     // Full-res 552x768 settle pass + JSON/thumbnail save after gestures pause.
     LaunchedEffect(
         sourceBitmap,
+        studioState.slide?.background,
         studioState.slide?.transform,
         studioState.slide?.adjustments,
         studioState.slide?.textLayers,
     ) {
-        val bmp = sourceBitmap ?: return@LaunchedEffect
         val slide = studioState.slide ?: return@LaunchedEffect
+        val bmp = sourceBitmap
+        if (bmp == null && slide.usesPhotoBackground) return@LaunchedEffect
         delay(140L)
         studioViewModel.setRendering(true)
         val fullResult =
@@ -810,6 +821,7 @@ private fun TintaAppShell(
                     transform = slide.transform,
                     adjustments = slide.adjustments,
                     textLayers = slide.textLayers,
+                    background = slide.effectiveBackground,
                     previewScaleDivisor = 1,
                 )
             }
@@ -902,11 +914,59 @@ private fun TintaAppShell(
                         StudioScreen(
                             uiState = studioState,
                             previewBitmap = activePreview,
+                            backgroundOnlyBitmap = renderedResult?.backgroundOnlyBitmap,
+                            textOverlayBitmap = renderedResult?.textOverlayBitmap,
                             onPickPhoto = {
                                 photoPickerLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                                 )
                             },
+                            onStartSolid = {
+                                sourceBitmap = null
+                                studioViewModel.startWithBackground(CanvasBackground.Solid("#FFFFFF"))
+                            },
+                            onStartGradient = {
+                                sourceBitmap = null
+                                studioViewModel.startWithBackground(CanvasBackground.Gradient())
+                            },
+                            onNewCanvas = {
+                                val currentSlideId = studioState.slide?.id
+                                val isInSlideshow =
+                                    currentSlideId != null &&
+                                        slideshowState.slides.any { it.id == currentSlideId }
+                                val outcome = studioViewModel.requestNewCanvas(isInSlideshow)
+                                if (outcome == NewCanvasOutcome.RESET_IMMEDIATELY) {
+                                    sourceBitmap = null
+                                    renderedResult = null
+                                    refreshProjectsList()
+                                }
+                            },
+                            onDismissNewCanvasDialog = { studioViewModel.dismissNewCanvasConfirmDialog() },
+                            onAddToSlideshowAndNew = {
+                                val saved = studioViewModel.confirmAddToSlideshowAndNew()
+                                if (saved != null) {
+                                    slideshowViewModel.upsertSlide(saved)
+                                    refreshQueueThumbnails(studioState.activeProjectId)
+                                    refreshProjectsList()
+                                }
+                                sourceBitmap = null
+                                renderedResult = null
+                            },
+                            onDiscardAndNew = {
+                                studioViewModel.confirmDiscardAndNew()
+                                sourceBitmap = null
+                                renderedResult = null
+                            },
+                            onEnterBackgroundMode = { studioViewModel.enterBackgroundMode() },
+                            onExitBackgroundMode = { studioViewModel.exitBackgroundMode() },
+                            onSelectBackground = { bg -> studioViewModel.setBackground(bg) },
+                            onUpdateSolidColor = { hex -> studioViewModel.updateSolidBackgroundColor(hex) },
+                            onUpdateGradientStop = { idx, hex ->
+                                studioViewModel.updateGradientStopColor(idx, hex)
+                            },
+                            onAddGradientStop = { studioViewModel.addGradientStop() },
+                            onRemoveGradientStop = { idx -> studioViewModel.removeGradientStop(idx) },
+                            onSelectGradientDirection = { dir -> studioViewModel.setGradientDirection(dir) },
                             onTransformDelta = { scale, dx, dy ->
                                 studioViewModel.applyTransformDelta(scale, dx, dy)
                             },
@@ -920,6 +980,7 @@ private fun TintaAppShell(
                             onSaturationChange = { studioViewModel.updateSaturation(it) },
                             onAddTextLayer = { studioViewModel.addTextLayer() },
                             onSelectTextLayer = { studioViewModel.selectTextLayer(it) },
+                            onDoneEditingText = { studioViewModel.doneEditingText() },
                             onTextChange = { id, text -> studioViewModel.updateTextLayerText(id, text) },
                             onMoveTextLayer = { id, dx, dy -> studioViewModel.moveTextLayer(id, dx, dy) },
                             onScaleTextLayer = { id, factor -> studioViewModel.scaleTextLayer(id, factor) },
@@ -927,6 +988,12 @@ private fun TintaAppShell(
                             onFontChange = { id, font -> studioViewModel.setTextLayerFont(id, font) },
                             onStyleChange = { id, style -> studioViewModel.setTextLayerStyle(id, style) },
                             onColorChange = { id, hex -> studioViewModel.setTextLayerColorHex(id, hex) },
+                            onPillColorChange = { id, hex ->
+                                studioViewModel.setTextLayerPillColorHex(id, hex)
+                            },
+                            onOutlineColorChange = { id, hex ->
+                                studioViewModel.setTextLayerOutlineColorHex(id, hex)
+                            },
                             onDeleteTextLayer = { studioViewModel.deleteTextLayer(it) },
                             onAddToSlideshow = {
                                 val saved = studioViewModel.saveCurrentSlideNow()
@@ -987,10 +1054,10 @@ private fun TintaAppShell(
                         )
                     }
 
-                    // Floating 2-tab bottom nav pill (hidden while editing a text layer in Studio)
-                    val isEditingText =
-                        selectedTab == TintaTab.STUDIO && studioState.selectedTextLayer != null
-                    if (!isEditingText) {
+                    // Floating 2-tab bottom nav pill (hidden while in Focused Text or Background mode)
+                    val isInFocusedMode =
+                        selectedTab == TintaTab.STUDIO && studioState.isFocusedMode
+                    if (!isInFocusedMode) {
                         TintaBottomNavBar(
                             selectedTab = selectedTab,
                             slideshowCount = slideshowState.totalCount,

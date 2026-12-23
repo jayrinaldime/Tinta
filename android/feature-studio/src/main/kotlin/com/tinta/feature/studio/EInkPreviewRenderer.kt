@@ -12,10 +12,12 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withTranslation
+import com.tinta.core.eink.CanvasBackgroundRenderer
 import com.tinta.core.eink.ColumnMajorPacker
 import com.tinta.core.eink.EInkDitherer
 import com.tinta.core.eink.EInkPalette
 import com.tinta.core.eink.PhotoOptimizer
+import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.CropTransform
 import com.tinta.core.model.ImageAdjustments
 import com.tinta.core.model.PaletteType
@@ -24,11 +26,16 @@ import com.tinta.core.model.TextLayer
 
 /**
  * Output of the E-Ink rendering pipeline used for both Studio preview and BLE upload packing.
+ *
+ * [backgroundOnlyBitmap] and [textOverlayBitmap] allow live photo pan/zoom gestures to move only
+ * the background layer while keeping all text overlays pinned stationary.
  */
 data class RenderedEInkResult(
     val previewBitmap: Bitmap,
     val originalCroppedBitmap: Bitmap,
     val indices: IntArray,
+    val backgroundOnlyBitmap: Bitmap = previewBitmap,
+    val textOverlayBitmap: Bitmap? = null,
 ) {
     fun packForHardware(
         width: Int,
@@ -37,16 +44,17 @@ data class RenderedEInkResult(
 }
 
 /**
- * Renders a source [Bitmap] with crop transform, `:core-eink` adjustments & dithering, and
- * composites crisp [TextLayer]s using exact hardware palette inks **after** photo dithering.
+ * Renders a photo or signboard [CanvasBackground] with crop transform, `:core-eink` adjustments &
+ * dithering, and composites crisp [TextLayer]s using exact hardware palette inks.
  */
 object EInkPreviewRenderer {
     fun render(
         context: Context,
-        source: Bitmap,
+        source: Bitmap?,
         transform: CropTransform,
         adjustments: ImageAdjustments,
         textLayers: List<TextLayer>,
+        background: CanvasBackground = CanvasBackground.Photo,
         targetWidth: Int = EInkPalette.DEFAULT_WIDTH,
         targetHeight: Int = EInkPalette.DEFAULT_HEIGHT,
         previewScaleDivisor: Int = 1,
@@ -55,9 +63,22 @@ object EInkPreviewRenderer {
         val h = (targetHeight / previewScaleDivisor.coerceAtLeast(1)).coerceAtLeast(64)
 
         val cropped = createBitmap(w, h)
-        val cropCanvas = Canvas(cropped)
-        cropCanvas.drawColor(Color.WHITE)
-        drawTransformedSource(cropCanvas, source, transform, w, h)
+        when (background) {
+            CanvasBackground.Photo -> {
+                val cropCanvas = Canvas(cropped)
+                cropCanvas.drawColor(Color.WHITE)
+                if (source != null) {
+                    drawTransformedSource(cropCanvas, source, transform, w, h)
+                }
+            }
+
+            is CanvasBackground.Solid,
+            is CanvasBackground.Gradient,
+            -> {
+                val bgArgb = CanvasBackgroundRenderer.renderBackgroundArgb(w, h, background)
+                cropped.setPixels(bgArgb, 0, w, 0, 0, w, h)
+            }
+        }
 
         val argb = IntArray(w * h)
         cropped.getPixels(argb, 0, w, 0, 0, w, h)
@@ -74,9 +95,42 @@ object EInkPreviewRenderer {
                 )
             }
 
-        val palette = EInkPalette.paletteFor(adjustments.palette)
+        // Solid and gradient signboards are authored in exact sRGB [0..255], so quantize them
+        // against SRGB_RGB (never duller CALIBRATED_RGB, which turns purple/magenta whitish-red).
+        val palette =
+            if (background is CanvasBackground.Photo) {
+                EInkPalette.paletteFor(adjustments.palette)
+            } else {
+                EInkPalette.SRGB_RGB
+            }
         val displayPalette =
             if (adjustments.simulatePhysicalEInk) EInkPalette.CALIBRATED_RGB else EInkPalette.SRGB_RGB
+
+        val useCalibratedText = adjustments.palette == PaletteType.CALIBRATED
+
+        // Render background-only dithered bitmap so live pan/zoom gestures never drag text overlays.
+        val backgroundOnlyBitmap =
+            if (textLayers.isNotEmpty() && background is CanvasBackground.Photo) {
+                val bgIndices = EInkDitherer.quantize(adjusted, w, h, palette, adjustments.dither)
+                val bgPreviewArgb = EInkDitherer.indicesToArgb(bgIndices, displayPalette)
+                createBitmap(w, h).also { it.setPixels(bgPreviewArgb, 0, w, 0, 0, w, h) }
+            } else {
+                null
+            }
+
+        // Transparent stationary overlay bitmap containing only text layers (for active gestures).
+        val textOverlayBitmap =
+            if (textLayers.isNotEmpty()) {
+                renderTextOverlayBitmap(
+                    context = context,
+                    textLayers = textLayers,
+                    width = w,
+                    height = h,
+                    simulatePhysical = useCalibratedText,
+                )
+            } else {
+                null
+            }
 
         // Composite text and emoji layers onto the full-color adjusted image BEFORE dithering,
         // so emojis dither naturally into the 6-color palette while exact palette text stays crisp.
@@ -86,7 +140,6 @@ object EInkPreviewRenderer {
                 val compositeBitmap = createBitmap(w, h)
                 compositeBitmap.setPixels(adjusted, 0, w, 0, 0, w, h)
                 val canvas = Canvas(compositeBitmap)
-                val useCalibratedText = adjustments.palette == PaletteType.CALIBRATED
                 textLayers.forEach { layer ->
                     // Draw on Compare Original bitmap in true sRGB colors (un-dithered)
                     drawTextLayer(
@@ -125,7 +178,34 @@ object EInkPreviewRenderer {
             previewBitmap = previewBitmap,
             originalCroppedBitmap = cropped,
             indices = indices,
+            backgroundOnlyBitmap = backgroundOnlyBitmap ?: previewBitmap,
+            textOverlayBitmap = textOverlayBitmap,
         )
+    }
+
+    /**
+     * Renders only [textLayers] onto a transparent bitmap at `width x height`.
+     */
+    fun renderTextOverlayBitmap(
+        context: Context,
+        textLayers: List<TextLayer>,
+        width: Int,
+        height: Int,
+        simulatePhysical: Boolean,
+    ): Bitmap {
+        val overlay = createBitmap(width, height)
+        val canvas = Canvas(overlay)
+        textLayers.forEach { layer ->
+            drawTextLayer(
+                context = context,
+                canvas = canvas,
+                layer = layer,
+                width = width,
+                height = height,
+                simulatePhysical = simulatePhysical,
+            )
+        }
+        return overlay
     }
 
     private fun drawTransformedSource(
@@ -200,10 +280,15 @@ object EInkPreviewRenderer {
 
             when (layer.style) {
                 TextBoxStyle.OUTLINE -> {
+                    val strokeColor =
+                        layer.outlineColorHex
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { EInkPalette.mapHexToNearestPigment(it, simulatePhysical) }
+                            ?: contrastColor
                     textPaint.style = Paint.Style.STROKE
                     textPaint.strokeWidth = (textSizePx * 0.14f).coerceAtLeast(3f)
                     textPaint.strokeJoin = Paint.Join.ROUND
-                    textPaint.color = contrastColor
+                    textPaint.color = strokeColor
                     layout.draw(this)
                     textPaint.style = Paint.Style.FILL
                     textPaint.color = fillColor
@@ -213,9 +298,14 @@ object EInkPreviewRenderer {
                 TextBoxStyle.PILL -> {
                     val padX = textSizePx * 0.35f
                     val padY = textSizePx * 0.2f
+                    val pillColor =
+                        layer.pillColorHex
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { EInkPalette.mapHexToNearestPigment(it, simulatePhysical) }
+                            ?: contrastColor
                     val bgPaint =
                         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            color = contrastColor
+                            color = pillColor
                             style = Paint.Style.FILL
                         }
                     val maxLineWidth = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f

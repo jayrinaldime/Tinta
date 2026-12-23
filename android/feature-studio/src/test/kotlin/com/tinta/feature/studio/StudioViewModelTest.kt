@@ -1,5 +1,7 @@
 package com.tinta.feature.studio
 
+import com.tinta.core.model.CanvasBackground
+import com.tinta.core.model.GradientDirection
 import com.tinta.core.model.ProcessingPreset
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextFont
@@ -7,6 +9,7 @@ import com.tinta.core.storage.DraftManager
 import com.tinta.core.storage.ProjectRepository
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -209,6 +212,131 @@ class StudioViewModelTest {
                     .first()
                     .rotationDeg,
                 0.001f,
+            )
+        }
+
+    @Test
+    fun focusedBackgroundModeTransitionsAndGradientStopEditing() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val vm = StudioViewModel(repo, drafts)
+
+            // Start a gradient signboard without any photo
+            vm.startWithBackground(CanvasBackground.Gradient(), enterBackgroundEditor = true)
+            assertTrue(vm.uiState.value.isEditingBackground)
+            assertTrue(vm.uiState.value.isFocusedMode)
+
+            // Add stops up to 4 max, change direction, and update stop color
+            vm.addGradientStop("#00FF00")
+            vm.addGradientStop("#0000FF")
+            vm.addGradientStop("#000000") // Ignored beyond max 4
+            val grad =
+                vm.uiState.value.slide!!
+                    .effectiveBackground as CanvasBackground.Gradient
+            assertEquals(4, grad.clampedColors().size)
+
+            vm.setGradientDirection(GradientDirection.HORIZONTAL)
+            vm.updateGradientStopColor(1, "#FFFFFF")
+            vm.removeGradientStop(3)
+            val updatedGrad =
+                vm.uiState.value.slide!!
+                    .effectiveBackground as CanvasBackground.Gradient
+            assertEquals(3, updatedGrad.clampedColors().size)
+            assertEquals("#FFFFFF", updatedGrad.clampedColors()[1])
+            assertEquals(GradientDirection.HORIZONTAL, updatedGrad.direction)
+
+            // Done exits background mode
+            vm.exitBackgroundMode()
+            assertFalse(vm.uiState.value.isEditingBackground)
+            assertFalse(vm.uiState.value.isFocusedMode)
+
+            // Selecting a text layer exits background mode into text editing mode
+            vm.enterBackgroundMode()
+            assertTrue(vm.uiState.value.isEditingBackground)
+            val layer = vm.addTextLayer("OPEN")
+            assertFalse(vm.uiState.value.isEditingBackground)
+            assertEquals(layer.id, vm.uiState.value.selectedTextLayerId)
+        }
+
+    @Test
+    fun newCanvasProtectsUnsavedAndSlideshowWork() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val vm = StudioViewModel(repo, drafts)
+
+            // 1. Blank canvas resets immediately without confirmation
+            assertEquals(
+                NewCanvasOutcome.RESET_IMMEDIATELY,
+                vm.requestNewCanvas(isCurrentSlideInSlideshow = false),
+            )
+            assertFalse(vm.uiState.value.showNewCanvasConfirmDialog)
+
+            // 2. Non-blank unsaved canvas triggers confirmation dialog
+            vm.startWithBackground(CanvasBackground.Solid("#FFFF00"), enterBackgroundEditor = false)
+            assertEquals(
+                NewCanvasOutcome.CONFIRMATION_REQUIRED,
+                vm.requestNewCanvas(isCurrentSlideInSlideshow = false),
+            )
+            assertTrue(vm.uiState.value.showNewCanvasConfirmDialog)
+
+            vm.dismissNewCanvasConfirmDialog()
+            assertFalse(vm.uiState.value.showNewCanvasConfirmDialog)
+            assertNotNull(vm.uiState.value.slide)
+
+            // Discard & New clears canvas
+            vm.requestNewCanvas(isCurrentSlideInSlideshow = false)
+            vm.confirmDiscardAndNew()
+            assertNull(vm.uiState.value.slide)
+            assertFalse(vm.uiState.value.showNewCanvasConfirmDialog)
+
+            // 3. Existing slideshow slide auto-saves and resets immediately
+            val slide = vm.startWithBackground(CanvasBackground.Solid("#FFFFFF"), enterBackgroundEditor = false)
+            assertEquals(
+                NewCanvasOutcome.RESET_IMMEDIATELY,
+                vm.requestNewCanvas(isCurrentSlideInSlideshow = true),
+            )
+            assertNull(vm.uiState.value.slide)
+            assertTrue(drafts.loadDraftSlides().any { it.id == slide.id })
+        }
+
+    @Test
+    fun textDoneDeselectsWithoutDeletingAndCustomPillOutlineColorsPersist() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val vm = StudioViewModel(repo, drafts)
+            vm.startWithNewPhoto(label = "Card", sourceWidth = 552, sourceHeight = 768)
+
+            val layer = vm.addTextLayer("HELLO")
+            vm.setTextLayerStyle(layer.id, TextBoxStyle.PILL)
+            vm.setTextLayerPillColorHex(layer.id, "#0000FF")
+            vm.setTextLayerOutlineColorHex(layer.id, "#FFFF00")
+
+            // Done deselects while preserving the layer
+            vm.doneEditingText()
+            assertNull(vm.uiState.value.selectedTextLayerId)
+            val saved =
+                vm.uiState.value.slide!!
+                    .textLayers
+                    .single()
+            assertEquals("#0000FF", saved.pillColorHex)
+            assertEquals("#FFFF00", saved.outlineColorHex)
+
+            // Photo pan/zoom leaves all text layer coordinates and sizes untouched
+            vm.applyTransformDelta(scaleFactor = 1.8f, panDx = 0.25f, panDy = -0.15f)
+            val afterPan =
+                vm.uiState.value.slide!!
+                    .textLayers
+                    .single()
+            assertEquals(saved.x, afterPan.x, 0.0001f)
+            assertEquals(saved.y, afterPan.y, 0.0001f)
+            assertEquals(saved.sizeSp, afterPan.sizeSp, 0.0001f)
+
+            // Delete removes the layer
+            vm.deleteTextLayer(layer.id)
+            assertTrue(
+                vm.uiState.value.slide!!
+                    .textLayers
+                    .isEmpty(),
             )
         }
 }

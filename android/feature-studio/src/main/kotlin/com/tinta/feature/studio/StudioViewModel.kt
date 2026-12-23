@@ -1,8 +1,14 @@
 package com.tinta.feature.studio
 
 import androidx.lifecycle.ViewModel
+import com.tinta.core.eink.EInkPalette
+import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.CropTransform
+import com.tinta.core.model.DitherAlgorithm
+import com.tinta.core.model.GradientDirection
 import com.tinta.core.model.ImageAdjustments
+import com.tinta.core.model.MAX_GRADIENT_STOPS
+import com.tinta.core.model.MIN_GRADIENT_STOPS
 import com.tinta.core.model.ProcessingPreset
 import com.tinta.core.model.SlideItem
 import com.tinta.core.model.TextBoxStyle
@@ -24,18 +30,38 @@ const val MAX_TEXT_SIZE_SP: Float = 120f
 const val ROTATION_SNAP_THRESHOLD_DEG: Float = 5f
 
 /**
+ * Outcome of invoking the **New Canvas** action in Studio.
+ */
+enum class NewCanvasOutcome {
+    /** Canvas was already empty or auto-saved from an existing slideshow slide, and is now reset. */
+    RESET_IMMEDIATELY,
+
+    /** Canvas has unsaved non-blank work not yet in Slideshow; confirmation dialog is now shown. */
+    CONFIRMATION_REQUIRED,
+}
+
+/**
  * UI state for the Studio framing & text/meme overlay editor.
  */
 data class StudioUiState(
     val activeProjectId: String? = null,
     val slide: SlideItem? = null,
     val selectedTextLayerId: String? = null,
+    val isEditingBackground: Boolean = false,
+    val showNewCanvasConfirmDialog: Boolean = false,
     val showOriginal: Boolean = false,
     val isTuneExpanded: Boolean = false,
     val isRendering: Boolean = false,
 ) {
     val selectedTextLayer: TextLayer?
         get() = slide?.textLayers?.firstOrNull { it.id == selectedTextLayerId }
+
+    /**
+     * True while the user is in either Focused Text Editing or Focused Image/Background Properties
+     * mode, where upper Studio toolbar, `+ Slideshow`, `Review & Upload`, and bottom nav pill hide.
+     */
+    val isFocusedMode: Boolean
+        get() = selectedTextLayer != null || isEditingBackground
 }
 
 /**
@@ -64,6 +90,8 @@ class StudioViewModel(
                 activeProjectId = projectId,
                 slide = slide,
                 selectedTextLayerId = null,
+                isEditingBackground = false,
+                showNewCanvasConfirmDialog = false,
                 showOriginal = false,
             )
     }
@@ -97,16 +125,248 @@ class StudioViewModel(
                 transform = CropTransform(),
                 adjustments = ImageAdjustments(),
                 textLayers = emptyList(),
+                background = CanvasBackground.Photo,
             )
         _uiState.update {
             it.copy(
                 slide = slide,
                 selectedTextLayerId = null,
+                isEditingBackground = false,
+                showNewCanvasConfirmDialog = false,
                 showOriginal = false,
             )
         }
         persist(slide)
         return slide
+    }
+
+    /**
+     * Creates a fresh signboard slide using a [CanvasBackground.Solid] or [CanvasBackground.Gradient]
+     * without requiring a photo file on disk.
+     */
+    fun startWithBackground(
+        background: CanvasBackground,
+        label: String = "Signboard",
+        enterBackgroundEditor: Boolean = true,
+        slideId: String = newEntityId(),
+    ): SlideItem {
+        val sanitizedBg =
+            when (background) {
+                is CanvasBackground.Gradient ->
+                    CanvasBackground.gradient(background.colorsHex, background.direction)
+                else -> background
+            }
+        val slide =
+            SlideItem(
+                id = slideId,
+                label = label.ifBlank { "Signboard" },
+                sourceFile = "$slideId.jpg",
+                thumbFile = "$slideId.thumb.png",
+                sourceWidth = EInkPalette.DEFAULT_WIDTH,
+                sourceHeight = EInkPalette.DEFAULT_HEIGHT,
+                transform = CropTransform(),
+                adjustments =
+                    ImageAdjustments(
+                        preset = ProcessingPreset.CRISP_GRAPHIC,
+                    ),
+                textLayers = emptyList(),
+                background = sanitizedBg,
+            )
+        _uiState.update {
+            it.copy(
+                slide = slide,
+                selectedTextLayerId = null,
+                isEditingBackground = enterBackgroundEditor,
+                showNewCanvasConfirmDialog = false,
+                showOriginal = false,
+            )
+        }
+        persist(slide)
+        return slide
+    }
+
+    /**
+     * Enters Focused Image / Background Properties mode and deselects any active text layer.
+     */
+    fun enterBackgroundMode() {
+        if (_uiState.value.slide == null) return
+        _uiState.update {
+            it.copy(
+                selectedTextLayerId = null,
+                isEditingBackground = true,
+            )
+        }
+    }
+
+    /**
+     * Exits Focused Image / Background Properties mode back to default Studio view.
+     */
+    fun exitBackgroundMode() {
+        _uiState.update { it.copy(isEditingBackground = false) }
+    }
+
+    /**
+     * Switches the active slide's background between Photo, Solid, and Gradient.
+     */
+    fun setBackground(background: CanvasBackground) {
+        val current = _uiState.value.slide
+        if (current == null) {
+            startWithBackground(background)
+            return
+        }
+        val sanitizedBg =
+            when (background) {
+                is CanvasBackground.Gradient ->
+                    CanvasBackground.gradient(background.colorsHex, background.direction)
+                else -> background
+            }
+        updateSlide { current ->
+            val nextAdjustments =
+                if (backgroundRequiresDithering(sanitizedBg) && current.adjustments.dither == DitherAlgorithm.NONE) {
+                    current.adjustments.copy(
+                        dither = DitherAlgorithm.FLOYD_STEINBERG,
+                    )
+                } else {
+                    current.adjustments
+                }
+            current.copy(background = sanitizedBg, adjustments = nextAdjustments)
+        }
+    }
+
+    /**
+     * Updates the solid background hex color (converting to [CanvasBackground.Solid] if needed).
+     */
+    fun updateSolidBackgroundColor(colorHex: String) {
+        setBackground(CanvasBackground.Solid(colorHex))
+    }
+
+    /**
+     * Updates the color of a single stop in a [CanvasBackground.Gradient].
+     */
+    fun updateGradientStopColor(
+        index: Int,
+        colorHex: String,
+    ) {
+        updateSlide { current ->
+            val grad =
+                (current.effectiveBackground as? CanvasBackground.Gradient)
+                    ?: CanvasBackground.Gradient()
+            val stops = grad.clampedColors().toMutableList()
+            if (index !in stops.indices) return@updateSlide current
+            stops[index] = colorHex
+            val nextBg = CanvasBackground.gradient(stops, grad.direction)
+            val nextAdjustments =
+                if (backgroundRequiresDithering(nextBg) && current.adjustments.dither == DitherAlgorithm.NONE) {
+                    current.adjustments.copy(dither = DitherAlgorithm.FLOYD_STEINBERG)
+                } else {
+                    current.adjustments
+                }
+            current.copy(background = nextBg, adjustments = nextAdjustments)
+        }
+    }
+
+    /**
+     * Appends a gradient stop up to [MAX_GRADIENT_STOPS] (4).
+     */
+    fun addGradientStop(colorHex: String = "#0000FF") {
+        updateSlide { current ->
+            val grad =
+                (current.effectiveBackground as? CanvasBackground.Gradient)
+                    ?: CanvasBackground.Gradient()
+            val stops = grad.clampedColors()
+            if (stops.size >= MAX_GRADIENT_STOPS) return@updateSlide current
+            current.copy(background = CanvasBackground.gradient(stops + colorHex, grad.direction))
+        }
+    }
+
+    /**
+     * Removes a gradient stop if more than [MIN_GRADIENT_STOPS] (2) remain.
+     */
+    fun removeGradientStop(index: Int) {
+        updateSlide { current ->
+            val grad =
+                (current.effectiveBackground as? CanvasBackground.Gradient)
+                    ?: return@updateSlide current
+            val stops = grad.clampedColors()
+            if (stops.size <= MIN_GRADIENT_STOPS || index !in stops.indices) return@updateSlide current
+            val updated = stops.toMutableList().apply { removeAt(index) }
+            current.copy(background = CanvasBackground.gradient(updated, grad.direction))
+        }
+    }
+
+    /**
+     * Changes the linear gradient direction.
+     */
+    fun setGradientDirection(direction: GradientDirection) {
+        updateSlide { current ->
+            val grad =
+                (current.effectiveBackground as? CanvasBackground.Gradient)
+                    ?: CanvasBackground.Gradient()
+            current.copy(background = CanvasBackground.gradient(grad.clampedColors(), direction))
+        }
+    }
+
+    /**
+     * Three-way safe **New Canvas** flow:
+     * 1. Blank canvas → reset silently.
+     * 2. Existing Slideshow slide → auto-save edits back to that slide, then detach & reset.
+     * 3. Non-blank canvas not yet in Slideshow → open confirmation dialog.
+     */
+    fun requestNewCanvas(isCurrentSlideInSlideshow: Boolean): NewCanvasOutcome {
+        val current = _uiState.value.slide
+        if (current == null) {
+            resetToBlankCanvas()
+            return NewCanvasOutcome.RESET_IMMEDIATELY
+        }
+        if (isCurrentSlideInSlideshow) {
+            persist(current)
+            resetToBlankCanvas()
+            return NewCanvasOutcome.RESET_IMMEDIATELY
+        }
+        _uiState.update { it.copy(showNewCanvasConfirmDialog = true) }
+        return NewCanvasOutcome.CONFIRMATION_REQUIRED
+    }
+
+    /**
+     * Cancels the New Canvas confirmation dialog without losing work.
+     */
+    fun dismissNewCanvasConfirmDialog() {
+        _uiState.update { it.copy(showNewCanvasConfirmDialog = false) }
+    }
+
+    /**
+     * Saves the current canvas (to be added to Slideshow by the caller) and resets to a blank canvas.
+     */
+    fun confirmAddToSlideshowAndNew(): SlideItem? {
+        val current = _uiState.value.slide
+        if (current != null) {
+            persist(current)
+        }
+        resetToBlankCanvas()
+        return current
+    }
+
+    /**
+     * Discards the current unsaved canvas and resets to a blank canvas.
+     */
+    fun confirmDiscardAndNew() {
+        resetToBlankCanvas()
+    }
+
+    /**
+     * Resets the Studio editor back to an empty blank canvas while keeping the active project ID.
+     */
+    fun resetToBlankCanvas() {
+        _uiState.update {
+            it.copy(
+                slide = null,
+                selectedTextLayerId = null,
+                isEditingBackground = false,
+                showNewCanvasConfirmDialog = false,
+                showOriginal = false,
+                isTuneExpanded = false,
+            )
+        }
     }
 
     fun applyTransformDelta(
@@ -193,9 +453,22 @@ class StudioViewModel(
         _uiState.update { it.copy(isRendering = rendering) }
     }
 
-    fun addTextLayer(initialText: String = "TEXT"): TextLayer? {
-        val currentSlide = _uiState.value.slide ?: return null
+    fun addTextLayer(initialText: String = "TEXT"): TextLayer {
+        val currentSlide =
+            _uiState.value.slide
+                ?: startWithBackground(
+                    background = CanvasBackground.Solid("#FFFFFF"),
+                    label = "Signboard",
+                    enterBackgroundEditor = false,
+                )
         val offsetStep = (currentSlide.textLayers.size % 4) * 0.08f
+        val bg = currentSlide.effectiveBackground
+        val defaultColor =
+            if (bg is CanvasBackground.Solid && bg.colorHex.equals("#FFFFFF", ignoreCase = true)) {
+                "#000000"
+            } else {
+                "#FFFFFF"
+            }
         val layer =
             TextLayer(
                 id = newEntityId(),
@@ -205,7 +478,7 @@ class StudioViewModel(
                 sizeSp = 40f,
                 rotationDeg = 0f,
                 font = TextFont.MEME,
-                colorHex = "#FFFFFF",
+                colorHex = defaultColor,
                 style = TextBoxStyle.OUTLINE,
             )
         val updated = currentSlide.copy(textLayers = currentSlide.textLayers + layer)
@@ -213,6 +486,7 @@ class StudioViewModel(
             it.copy(
                 slide = updated,
                 selectedTextLayerId = layer.id,
+                isEditingBackground = false,
             )
         }
         persist(updated)
@@ -220,7 +494,19 @@ class StudioViewModel(
     }
 
     fun selectTextLayer(layerId: String?) {
-        _uiState.update { it.copy(selectedTextLayerId = layerId) }
+        _uiState.update {
+            it.copy(
+                selectedTextLayerId = layerId,
+                isEditingBackground = if (layerId != null) false else it.isEditingBackground,
+            )
+        }
+    }
+
+    /**
+     * Commits text editing and deselects the active text layer without deleting it.
+     */
+    fun doneEditingText() {
+        _uiState.update { it.copy(selectedTextLayerId = null) }
     }
 
     fun updateTextLayerText(
@@ -288,6 +574,20 @@ class StudioViewModel(
         updateTextLayer(layerId) { it.copy(colorHex = colorHex) }
     }
 
+    fun setTextLayerPillColorHex(
+        layerId: String,
+        colorHex: String?,
+    ) {
+        updateTextLayer(layerId) { it.copy(pillColorHex = colorHex) }
+    }
+
+    fun setTextLayerOutlineColorHex(
+        layerId: String,
+        colorHex: String?,
+    ) {
+        updateTextLayer(layerId) { it.copy(outlineColorHex = colorHex) }
+    }
+
     fun deleteTextLayer(layerId: String) {
         val currentSlide = _uiState.value.slide ?: return
         val updated = currentSlide.copy(textLayers = currentSlide.textLayers.filterNot { it.id == layerId })
@@ -337,6 +637,16 @@ class StudioViewModel(
             projectRepository?.saveSlide(projectId, slide, addToSlideshowIfMissing = true)
         } else {
             draftManager?.saveDraftSlide(slide)
+        }
+    }
+
+    private fun backgroundRequiresDithering(background: CanvasBackground): Boolean {
+        val exactPrimaries =
+            setOf("#000000", "#FFFFFF", "#FFFF00", "#FF0000", "#00FF00", "#0000FF")
+        return when (background) {
+            CanvasBackground.Photo -> false
+            is CanvasBackground.Solid -> background.colorHex.uppercase() !in exactPrimaries
+            is CanvasBackground.Gradient -> true
         }
     }
 

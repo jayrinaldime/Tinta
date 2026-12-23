@@ -157,4 +157,88 @@ class ModelValidationTest {
             assertNotEquals("1", id)
         }
     }
+
+    @Test
+    fun canvasBackgroundValidationClampsGradientStopsToTwoThroughFour() {
+        assertEquals(CanvasBackground.DEFAULT_GRADIENT_COLORS, CanvasBackground.clampGradientStops(emptyList()))
+        assertEquals(listOf("#FF0000", "#FF0000"), CanvasBackground.clampGradientStops(listOf("#FF0000")))
+        assertEquals(
+            listOf("#000000", "#FFFFFF"),
+            CanvasBackground.gradient(listOf("#000000", "#FFFFFF")).clampedColors(),
+        )
+        assertEquals(
+            listOf("#FF0000", "#FFFF00", "#00FF00", "#0000FF"),
+            CanvasBackground
+                .gradient(
+                    listOf("#FF0000", "#FFFF00", "#00FF00", "#0000FF", "#000000"),
+                ).clampedColors(),
+        )
+    }
+
+    @Test
+    fun legacyV1SlideAndTextLayerDeserializeWithBackwardCompatibleDefaults() {
+        val legacyJson =
+            """
+            {
+              "schemaVersion": 1,
+              "id": "11111111-1111-4111-8111-111111111111",
+              "label": "Legacy Photo",
+              "sourceFile": "11111111-1111-4111-8111-111111111111.jpg",
+              "thumbFile": "11111111-1111-4111-8111-111111111111.thumb.png",
+              "sourceWidth": 552,
+              "sourceHeight": 768,
+              "textLayers": [
+                {
+                  "id": "22222222-2222-4222-8222-222222222222",
+                  "text": "OLD",
+                  "x": 0.5,
+                  "y": 0.5,
+                  "sizeSp": 36.0,
+                  "rotationDeg": 0.0,
+                  "font": "MEME",
+                  "colorHex": "#FFFFFF",
+                  "style": "OUTLINE"
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val decoded = json.decodeFromString<SlideItem>(legacyJson)
+        assertEquals(null, decoded.background)
+        assertEquals(CanvasBackground.Photo, decoded.effectiveBackground)
+        assertTrue(decoded.usesPhotoBackground)
+        assertEquals(null, decoded.textLayers.first().pillColorHex)
+        assertEquals(null, decoded.textLayers.first().outlineColorHex)
+    }
+
+    @Test
+    fun solidAndGradientSlidesWithCustomPillOutlineColorsRoundTrip() {
+        val slide =
+            SlideItem(
+                label = "Desk Sign",
+                sourceWidth = 552,
+                sourceHeight = 768,
+                background =
+                    CanvasBackground.gradient(
+                        colorsHex = listOf("#FFFF00", "#FF0000", "#0000FF"),
+                        direction = GradientDirection.DIAGONAL_TL_BR,
+                    ),
+                textLayers =
+                    listOf(
+                        TextLayer(
+                            text = "FOCUS",
+                            style = TextBoxStyle.PILL,
+                            colorHex = "#FFFFFF",
+                            pillColorHex = "#0000FF",
+                            outlineColorHex = "#FFFF00",
+                        ),
+                    ),
+            )
+        val encoded = json.encodeToString(slide)
+        val decoded = json.decodeFromString<SlideItem>(encoded)
+        assertEquals(slide, decoded)
+        assertFalse(decoded.usesPhotoBackground)
+        assertEquals("#0000FF", decoded.textLayers.first().pillColorHex)
+        assertEquals("#FFFF00", decoded.textLayers.first().outlineColorHex)
+    }
 }
