@@ -50,7 +50,7 @@ flowchart TD
 | `:feature-studio` | Android Library | Empty Studio, pinch-to-zoom & pan canvas, `Aa` movable/pinch-scalable/top-corner-rotatable text overlays, Color Picker, presets & sliders, live E-Ink preview, and non-destructive slide re-editing. | Compose UI |
 | `:feature-slideshow` | Android Library | Unlimited Queue grid (`01`–`06` Active + `07+` Standby), reorder/edit/delete, `Switch Every` (`30s`..`18h 12m 15s` + Custom H/M/S), Full-Screen viewer with Auto-Play. | Compose UI |
 | `:feature-displays` | Android Library | First-Run **Find Your Display** screen, Top-Right **Displays** bottom sheet (tap-to-rename local nickname, swipe-left delete with active-display guard, battery, Color Test Card, Clear Display, filtered Nearby displays). | Compose UI |
-| `:app` | Android App | `MainActivity`, Tinta launch splash, `ACTION_SEND` / `ACTION_SEND_MULTIPLE` / `ACTION_VIEW` intent router, runtime BLE permission coordinator, 2-tab nav + top-left Saved Projects drawer (`Untitled` instant new projects, `last_project_id` relaunch restore), shared **Review & Upload** sheet (`Select all` / live counter / `Refreshing` countdown). | Android App |
+| `:app` | Android App | `MainActivity`, Tinta launch splash, `ACTION_SEND` / `ACTION_SEND_MULTIPLE` / `ACTION_VIEW` intent router, runtime BLE permission coordinator, system-following theme (`ThemeMode.SYSTEM`), 2-tab nav + top-left Saved Projects drawer (`Untitled` instant new projects, `last_project_id` relaunch restore), unified active-target **Review & Upload** sheet (no target picker; locked while active; two-line progress card; `~22s` refreshing countdown). | Android App |
 
 ---
 
@@ -67,10 +67,17 @@ data class TargetDeviceSpec(
     val maxSlideshowSlots: Int = 6,
 )
 
+data class DisplayIdentity(
+    val primaryTitle: String,       // Custom label if set; else full uppercase MAC address
+    val secondarySubtitle: String,  // MAC address when custom label is set; "" when unnamed
+    val pillTitle: String,          // Custom label if set; else last 3 MAC octets (e.g., "DD:45:28")
+    val hasCustomLabel: Boolean,
+)
+
 data class DisplayProfile(
-    val id: String,                 // BLE MAC address or "manual-552x768"
+    val id: String,                 // UUID (or legacy BLE MAC / offline ID)
     val bleAddress: String?,        // null for offline manual profile
-    val nickname: String,           // e.g., "Desk Display"
+    val nickname: String,           // Custom local label; "" = unnamed (MAC-first display)
     val spec: TargetDeviceSpec = TargetDeviceSpec(),
     val lastBatteryPercent: Int? = null,
     val lastStoredCount: Int? = null,
@@ -204,6 +211,7 @@ enum class TextBoxStyle { OUTLINE, PILL, PLAIN }
     "colorCount": 6,
     "maxSlideshowSlots": 6
   },
+  "orientation": "PORTRAIT",
   "createdAtEpochMs": 1797944700000,
   "updatedAtEpochMs": 1797945120000
 }
@@ -326,7 +334,7 @@ interface BleTransport {
   - `stopSlideshow()` → `AC 21 CA`.
   - `clearDisplay(display, whitePackedBytes)` → `AC 21 CA` followed by uploading a solid all-white frame (`EInkPalette` index `1`).
   - `renameDevice(newName)` → implemented (`AC 30 CA 0B <11 UTF-8 bytes, space-padded>`) in `InkCardProtocol` and verified via `scripts/rename_device.py`, but **ignored with no ACK** on live `inkcard-A0-6` hardware; UI uses instant local nicknames instead.
-- **`MultiDisplayUploadCoordinator` + `BleUploadService` (Foreground Service):** `BleUploadService` (`foregroundServiceType="connectedDevice"`) hosts the upload coroutine so transfers continue uninterrupted if the user switches apps or locks the phone, updating a live progress notification and stopping itself immediately on completion or failure. Because the display sends `91 02 00` right before its **~22-second physical screen flash**, `MultiDisplayUploadCoordinator` disconnects safely and emits `UploadState.Refreshing(displayName, currentSlide, totalSlides, remainingSeconds)` for a live 22-second countdown (`Cancel` hidden/disabled in both `ReviewAndUploadSheet` and notification). `MultiDisplayUploadCoordinator` iterates sequentially through all user-selected compatible `DisplayProfile`s, emitting plain human-readable `UploadState` (*"Desk Display · Uploading 2 of 6..."* → *"Refreshing display (22s)..."*) without exposing hex commands or packet counts.
+- **`MultiDisplayUploadCoordinator` + `BleUploadService` (Foreground Service):** `BleUploadService` (`foregroundServiceType="connectedDevice"`) hosts the upload coroutine so transfers continue uninterrupted if the user switches apps or locks the phone, updating a live progress notification and stopping itself immediately on completion or failure. Because the display sends `91 02 00` right before its **~22-second physical screen flash**, `MultiDisplayUploadCoordinator` disconnects safely and emits `UploadState.Refreshing(displayName, currentSlide, totalSlides, remainingSeconds)` for a live 22-second countdown (`Cancel` hidden/disabled in both `ReviewAndUploadSheet` and notification). All single-image, slideshow, **Color Test Card**, and **Clear Display** (`UploadPayload.ClearDisplay`) actions route through the single active-target `ReviewAndUploadSheet` targeting the display selected in the top-right pill (no target picker card; inline error shown only when missing/offline/incompatible; two-line progress card with display name/MAC above status text; dismissal locked while active). Display labels resolve via `DisplayProfile.displayIdentity()` (MAC-first without redundant model name alongside the MAC address).
 
 ---
 
