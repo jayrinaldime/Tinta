@@ -216,10 +216,13 @@ fun StudioScreen(
                     }
                     IconButton(
                         onClick = {
-                            if (hasSlide) {
-                                onEnterBackgroundMode()
-                            } else {
+                            if (slide == null) {
                                 onStartSolid()
+                            } else {
+                                if (slide.usesPhotoBackground) {
+                                    onSelectBackground(CanvasBackground.Solid("#FFFFFF"))
+                                }
+                                onEnterBackgroundMode()
                             }
                         },
                     ) {

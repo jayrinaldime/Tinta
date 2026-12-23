@@ -109,7 +109,7 @@ fun ImageBackgroundControls(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Background",
+                text = if (activeBg is CanvasBackground.Photo) "Photo" else "Background",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -136,36 +136,33 @@ fun ImageBackgroundControls(
             }
         }
 
-        // Background mode switcher: Photo / Solid / Gradient (horizontally scrollable, single line)
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilterChip(
-                selected = activeBg is CanvasBackground.Photo,
-                onClick = { onSelectBackground(CanvasBackground.Photo) },
-                label = { Text("Photo", fontSize = 12.sp, maxLines = 1, softWrap = false) },
-            )
-            FilterChip(
-                selected = activeBg is CanvasBackground.Solid,
-                onClick = {
-                    val currentHex = (activeBg as? CanvasBackground.Solid)?.colorHex ?: "#FFFFFF"
-                    onSelectBackground(CanvasBackground.Solid(currentHex))
-                },
-                label = { Text("Solid", fontSize = 12.sp, maxLines = 1, softWrap = false) },
-            )
-            FilterChip(
-                selected = activeBg is CanvasBackground.Gradient,
-                onClick = {
-                    val currentGrad =
-                        (activeBg as? CanvasBackground.Gradient) ?: CanvasBackground.Gradient()
-                    onSelectBackground(currentGrad)
-                },
-                label = { Text("Gradient", fontSize = 12.sp, maxLines = 1, softWrap = false) },
-            )
+        // Color mode switcher: Solid / Gradient (shown only for color backgrounds; Photo has its own toolbar icon)
+        if (activeBg !is CanvasBackground.Photo) {
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = activeBg is CanvasBackground.Solid,
+                    onClick = {
+                        val currentHex = (activeBg as? CanvasBackground.Solid)?.colorHex ?: "#FFFFFF"
+                        onSelectBackground(CanvasBackground.Solid(currentHex))
+                    },
+                    label = { Text("Solid", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                )
+                FilterChip(
+                    selected = activeBg is CanvasBackground.Gradient,
+                    onClick = {
+                        val currentGrad =
+                            (activeBg as? CanvasBackground.Gradient) ?: CanvasBackground.Gradient()
+                        onSelectBackground(currentGrad)
+                    },
+                    label = { Text("Gradient", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                )
+            }
         }
 
         // Contextual controls per background type
