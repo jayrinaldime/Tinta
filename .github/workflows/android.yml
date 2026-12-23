@@ -1,0 +1,123 @@
+name: Tinta Android CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+    tags:
+      - "v*"
+      - "android-v*"
+  pull_request:
+    branches:
+      - main
+      - develop
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Android SDK Docker builder image
+        run: |
+          docker build -t tinta-android-builder:sdk37 -f android/Dockerfile.builder android
+
+      - name: Run unit tests, lint, and assemble APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SIGN_ENV=()
+          TASK="assembleDebug"
+          APK_GLOB="app/build/outputs/apk/debug/*.apk"
+          KEYSTORE_TMP="${RUNNER_TEMP}/release.keystore"
+          trap 'rm -f "${KEYSTORE_TMP}"' EXIT
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE_TMP}"
+            SIGN_ENV+=(
+              -e "ANDROID_KEYSTORE_FILE=/keystore/release.keystore"
+              -e "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}"
+              -e "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS}"
+              -e "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}"
+              -v "${KEYSTORE_TMP}:/keystore/release.keystore:ro"
+            )
+            TASK="assembleRelease"
+            APK_GLOB="app/build/outputs/apk/release/*.apk"
+          fi
+
+          docker run --rm \
+            -v "tinta-android-gradle-cache:/gradle-cache" \
+            tinta-android-builder:sdk37 \
+            bash -lc "mkdir -p /gradle-cache/.android && chown -R $(id -u):$(id -g) /gradle-cache"
+
+          APP_VERSION_CODE="${{ github.run_number }}"
+          if [[ "${{ github.ref }}" == refs/tags/android-v* ]]; then
+            APP_VERSION_NAME="${GITHUB_REF_NAME#android-v}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            APP_VERSION_NAME="${GITHUB_REF_NAME#v}"
+          elif [[ "${{ github.ref }}" == "refs/heads/develop" ]]; then
+            APP_VERSION_NAME="1.0.0-develop+${GITHUB_SHA:0:7}"
+          elif [[ "${{ github.ref }}" == "refs/heads/main" ]]; then
+            APP_VERSION_NAME="1.0.0-main+${GITHUB_SHA:0:7}"
+          else
+            APP_VERSION_NAME="1.0.0-pr+${GITHUB_SHA:0:7}"
+          fi
+
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e GRADLE_USER_HOME=/gradle-cache \
+            -e ANDROID_USER_HOME=/gradle-cache/.android \
+            -e "APP_VERSION_CODE=${APP_VERSION_CODE}" \
+            -e "APP_VERSION_NAME=${APP_VERSION_NAME}" \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "tinta-android-gradle-cache:/gradle-cache" \
+            -w /workspace/android \
+            "${SIGN_ENV[@]}" \
+            tinta-android-builder:sdk37 \
+            bash -lc "chmod +x ./gradlew && ./gradlew clean testDebugUnitTest ktlintCheck lintDebug ${TASK} --no-daemon"
+
+          BUILT_APK="$(ls android/${APK_GLOB} | head -n 1)"
+          cp "${BUILT_APK}" "${RUNNER_TEMP}/tinta.apk"
+          echo "APK_PATH=${RUNNER_TEMP}/tinta.apk" >> "$GITHUB_ENV"
+          echo "Built APK: ${BUILT_APK}"
+
+      - name: Upload APK artifact
+        if: >-
+          env.APK_PATH != '' &&
+          github.event_name != 'pull_request' &&
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/'))
+        uses: actions/upload-artifact@v4
+        with:
+          name: tinta-apk-${{ github.ref_name }}-${{ github.sha }}
+          path: ${{ env.APK_PATH }}
+          retention-days: 14
+
+      - name: Publish tagged GitHub Release
+        if: >-
+          env.APK_PATH != '' &&
+          (startsWith(github.ref, 'refs/tags/android-v') || startsWith(github.ref, 'refs/tags/v'))
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.APK_PATH }}
+          generate_release_notes: true

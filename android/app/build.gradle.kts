@@ -1,7 +1,32 @@
+import java.io.File
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+val injectedVersionCode =
+    (
+        providers.environmentVariable("APP_VERSION_CODE").orNull
+            ?: providers.gradleProperty("APP_VERSION_CODE").orNull
+    )?.toIntOrNull() ?: 1
+
+val injectedVersionName =
+    providers.environmentVariable("APP_VERSION_NAME").orNull
+        ?: providers.gradleProperty("APP_VERSION_NAME").orNull
+        ?: "1.0.0"
+
+val keystoreFilePath = providers.environmentVariable("ANDROID_KEYSTORE_FILE").orNull
+val keystorePasswordValue = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
+val keyAliasValue = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
+val keyPasswordValue = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
+val keystoreFile = keystoreFilePath?.takeIf { it.isNotBlank() }?.let(::File)
+val hasReleaseSigning =
+    keystoreFile != null &&
+        keystoreFile.exists() &&
+        !keystorePasswordValue.isNullOrBlank() &&
+        !keyAliasValue.isNullOrBlank() &&
+        !keyPasswordValue.isNullOrBlank()
 
 android {
     namespace = "tinta.jayrinaldi.me"
@@ -11,11 +36,22 @@ android {
         applicationId = "tinta.jayrinaldi.me"
         minSdk = 37
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = injectedVersionCode
+        versionName = injectedVersionName
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = keystoreFile
+                storePassword = keystorePasswordValue
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
         }
     }
 
@@ -26,6 +62,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
