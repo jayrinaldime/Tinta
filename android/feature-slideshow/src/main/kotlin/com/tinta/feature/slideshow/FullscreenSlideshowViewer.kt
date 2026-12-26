@@ -130,11 +130,12 @@ fun FullscreenSlideshowViewer(
         }
     }
 
-    // Automatically advance while Auto-Play is active; resets timer on manual page change.
-    LaunchedEffect(isAutoPlaying, pagerState.currentPage, slides.size) {
+    // Automatically advance while Auto-Play is active; keyed on settledPage so animateScrollToPage
+    // is never cancelled mid-scroll when currentPage flips at the 50% threshold.
+    LaunchedEffect(isAutoPlaying, pagerState.settledPage, slides.size) {
         if (!isAutoPlaying || slides.size <= 1) return@LaunchedEffect
         delay(AUTO_PLAY_PREVIEW_MS)
-        val nextPage = (pagerState.currentPage + 1) % slides.size
+        val nextPage = (pagerState.settledPage + 1) % slides.size
         pagerState.animateScrollToPage(nextPage)
     }
 
