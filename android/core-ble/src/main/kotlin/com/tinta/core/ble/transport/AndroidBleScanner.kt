@@ -14,6 +14,7 @@ import com.tinta.core.ble.DiscoveredBleDevice
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Scans for nearby E-Ink displays advertising the Nordic UART Service (`6e400001-...`)
@@ -44,7 +45,7 @@ class AndroidBleScanner(
                 return@callbackFlow
             }
 
-            val discovered = linkedMapOf<String, DiscoveredBleDevice>()
+            val discovered = ConcurrentHashMap<String, DiscoveredBleDevice>()
             val nusParcelUuid = ParcelUuid(BleConstants.NUS_SERVICE_UUID)
 
             val callback =
@@ -100,6 +101,9 @@ class AndroidBleScanner(
                 scanner.startScan(null, settings, callback)
             } catch (ex: SecurityException) {
                 close(ex)
+                return@callbackFlow
+            } catch (ex: IllegalStateException) {
+                close(IllegalStateException("Turn on Bluetooth to search for your E-Ink display.", ex))
                 return@callbackFlow
             }
 

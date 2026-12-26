@@ -6,10 +6,24 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
-import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/**
+ * Normalized EXIF orientation transform (clockwise rotation + optional mirror flip).
+ */
+data class ExifTransform(
+    val rotationDegrees: Int = 0,
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+) {
+    val isIdentity: Boolean
+        get() = rotationDegrees == 0 && !flipHorizontal && !flipVertical
+
+    val swapsAxes: Boolean
+        get() = rotationDegrees == 90 || rotationDegrees == 270
+}
 
 /**
  * Pure JVM math helpers for downsampling and normalizing picked/shared images.
@@ -49,9 +63,11 @@ object ImageDownsampleMath {
         height: Int,
         maxLongEdgePx: Int = DEFAULT_MAX_LONG_EDGE_PX,
     ): Int {
+        require(maxLongEdgePx > 0) { "maxLongEdgePx must be positive: $maxLongEdgePx" }
         val longEdge = max(width, height)
+        if (longEdge <= maxLongEdgePx) return 1
         var inSampleSize = 1
-        while (longEdge / (inSampleSize * 2) >= maxLongEdgePx) {
+        while (inSampleSize <= Int.MAX_VALUE / 2 && longEdge / (inSampleSize * 2) >= maxLongEdgePx) {
             inSampleSize *= 2
         }
         return inSampleSize
@@ -60,12 +76,22 @@ object ImageDownsampleMath {
     /**
      * Maps an [ExifInterface] orientation constant to clockwise rotation degrees.
      */
-    fun exifOrientationDegrees(exifOrientation: Int): Int =
+    fun exifOrientationDegrees(exifOrientation: Int): Int = exifTransform(exifOrientation).rotationDegrees
+
+    /**
+     * Maps all 8 [ExifInterface] orientation constants (including mirror/flip tags used by
+     * front-facing cameras) to an [ExifTransform].
+     */
+    fun exifTransform(exifOrientation: Int): ExifTransform =
         when (exifOrientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270
-            else -> 0
+            ExifInterface.ORIENTATION_ROTATE_90 -> ExifTransform(rotationDegrees = 90)
+            ExifInterface.ORIENTATION_ROTATE_180 -> ExifTransform(rotationDegrees = 180)
+            ExifInterface.ORIENTATION_ROTATE_270 -> ExifTransform(rotationDegrees = 270)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> ExifTransform(flipHorizontal = true)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> ExifTransform(flipVertical = true)
+            ExifInterface.ORIENTATION_TRANSPOSE -> ExifTransform(rotationDegrees = 90, flipHorizontal = true)
+            ExifInterface.ORIENTATION_TRANSVERSE -> ExifTransform(rotationDegrees = 270, flipHorizontal = true)
+            else -> ExifTransform()
         }
 }
 
@@ -88,6 +114,11 @@ class ImageCopier(
     private val maxLongEdgePx: Int = ImageDownsampleMath.DEFAULT_MAX_LONG_EDGE_PX,
     private val jpegQuality: Int = ImageDownsampleMath.DEFAULT_JPEG_QUALITY,
 ) {
+    init {
+        require(maxLongEdgePx > 0) { "maxLongEdgePx must be positive: $maxLongEdgePx" }
+        require(jpegQuality in 0..100) { "jpegQuality must be in 0..100: $jpegQuality" }
+    }
+
     /**
      * Decodes [uri], normalizes orientation, caps the long edge to [maxLongEdgePx], and atomically
      * writes the resulting JPEG to [destinationFile].
@@ -95,86 +126,73 @@ class ImageCopier(
     fun copyFromUri(
         uri: Uri,
         destinationFile: File,
-    ): CopiedImage {
-        val rotationDegrees = readExifRotation(uri)
-        val bounds = decodeBounds(uri)
-        val sampleSize =
-            ImageDownsampleMath.calculateInSampleSize(
-                width = bounds.first,
-                height = bounds.second,
-                maxLongEdgePx = maxLongEdgePx,
-            )
-
-        val decoded = decodeSampledBitmap(uri, sampleSize)
-        val transformed = transformBitmap(decoded, rotationDegrees)
-
-        try {
-            val bytes =
-                ByteArrayOutputStream().use { stream ->
-                    check(transformed.compress(Bitmap.CompressFormat.JPEG, jpegQuality, stream)) {
-                        "Failed to encode image as JPEG: $destinationFile"
-                    }
-                    stream.toByteArray()
-                }
-            fileStore.writeBytes(destinationFile, bytes)
-            return CopiedImage(
-                width = transformed.width,
-                height = transformed.height,
-                file = destinationFile,
-            )
-        } finally {
-            if (transformed !== decoded) {
-                decoded.recycle()
-            }
-            transformed.recycle()
-        }
-    }
+    ): CopiedImage =
+        copyAndEncode(
+            uri = uri,
+            destinationFile = destinationFile,
+            maxEdgePx = maxLongEdgePx,
+            format = Bitmap.CompressFormat.JPEG,
+            quality = jpegQuality,
+        )
 
     /**
-     * Decodes [uri], normalizes orientation, caps the long edge to [maxLongEdgePx], and atomically
-     * writes the resulting PNG to [destinationFile] while preserving alpha transparency (ideal for
-     * logos, QR codes, and stickers).
+     * Decodes [uri], normalizes orientation, caps the long edge to [maxOverlayLongEdgePx], and
+     * atomically writes the resulting PNG to [destinationFile] while preserving alpha transparency
+     * (ideal for logos, QR codes, and stickers).
      */
     fun copyOverlayPngFromUri(
         uri: Uri,
         destinationFile: File,
         maxOverlayLongEdgePx: Int = DEFAULT_OVERLAY_MAX_LONG_EDGE_PX,
+    ): CopiedImage =
+        copyAndEncode(
+            uri = uri,
+            destinationFile = destinationFile,
+            maxEdgePx = maxOverlayLongEdgePx,
+            format = Bitmap.CompressFormat.PNG,
+            quality = 100,
+        )
+
+    private fun copyAndEncode(
+        uri: Uri,
+        destinationFile: File,
+        maxEdgePx: Int,
+        format: Bitmap.CompressFormat,
+        quality: Int,
     ): CopiedImage {
-        val rotationDegrees = readExifRotation(uri)
+        val exifTransform = readExifTransform(uri)
         val bounds = decodeBounds(uri)
         val sampleSize =
             ImageDownsampleMath.calculateInSampleSize(
                 width = bounds.first,
                 height = bounds.second,
-                maxLongEdgePx = maxOverlayLongEdgePx,
+                maxLongEdgePx = maxEdgePx,
             )
 
         val decoded = decodeSampledBitmap(uri, sampleSize)
-        val transformed = transformBitmap(decoded, rotationDegrees, maxOverlayLongEdgePx)
-
+        var transformed: Bitmap? = null
         try {
-            val bytes =
-                ByteArrayOutputStream().use { stream ->
-                    check(transformed.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
-                        "Failed to encode overlay image as PNG: $destinationFile"
-                    }
-                    stream.toByteArray()
+            transformed = transformBitmap(decoded, exifTransform, maxEdgePx)
+            val bitmapToWrite = transformed
+            fileStore.write(destinationFile) { output ->
+                check(bitmapToWrite.compress(format, quality, output)) {
+                    "Failed to encode image as $format: $destinationFile"
                 }
-            fileStore.writeBytes(destinationFile, bytes)
+            }
             return CopiedImage(
-                width = transformed.width,
-                height = transformed.height,
+                width = bitmapToWrite.width,
+                height = bitmapToWrite.height,
                 file = destinationFile,
             )
         } finally {
-            if (transformed !== decoded) {
-                decoded.recycle()
+            if (transformed != null && transformed !== decoded) {
+                transformed.recycle()
             }
-            transformed.recycle()
+            decoded.recycle()
         }
     }
 
-    private fun readExifRotation(uri: Uri): Int =
+    private fun readExifTransform(uri: Uri): ExifTransform =
         runCatching {
             contentResolver.openInputStream(uri)?.use { stream ->
                 val exif = ExifInterface(stream)
@@ -183,9 +201,9 @@ class ImageCopier(
                         ExifInterface.TAG_ORIENTATION,
                         ExifInterface.ORIENTATION_NORMAL,
                     )
-                ImageDownsampleMath.exifOrientationDegrees(orientation)
-            } ?: 0
-        }.getOrDefault(0)
+                ImageDownsampleMath.exifTransform(orientation)
+            } ?: ExifTransform()
+        }.getOrDefault(ExifTransform())
 
     private fun decodeBounds(uri: Uri): Pair<Int, Int> {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -221,11 +239,11 @@ class ImageCopier(
 
     private fun transformBitmap(
         source: Bitmap,
-        rotationDegrees: Int,
-        maxEdgePx: Int = maxLongEdgePx,
+        exifTransform: ExifTransform,
+        maxEdgePx: Int,
     ): Bitmap {
-        val rotatedWidth = if (rotationDegrees == 90 || rotationDegrees == 270) source.height else source.width
-        val rotatedHeight = if (rotationDegrees == 90 || rotationDegrees == 270) source.width else source.height
+        val rotatedWidth = if (exifTransform.swapsAxes) source.height else source.width
+        val rotatedHeight = if (exifTransform.swapsAxes) source.width else source.height
         val (targetWidth, targetHeight) =
             ImageDownsampleMath.computeTargetDimensions(
                 width = rotatedWidth,
@@ -233,15 +251,20 @@ class ImageCopier(
                 maxLongEdgePx = maxEdgePx,
             )
 
-        val needsRotate = rotationDegrees != 0
         val needsScale = targetWidth != rotatedWidth || targetHeight != rotatedHeight
-        if (!needsRotate && !needsScale) {
+        if (exifTransform.isIdentity && !needsScale) {
             return source
         }
 
         val matrix = Matrix()
-        if (needsRotate) {
-            matrix.postRotate(rotationDegrees.toFloat())
+        if (exifTransform.flipHorizontal) {
+            matrix.postScale(-1f, 1f)
+        }
+        if (exifTransform.flipVertical) {
+            matrix.postScale(1f, -1f)
+        }
+        if (exifTransform.rotationDegrees != 0) {
+            matrix.postRotate(exifTransform.rotationDegrees.toFloat())
         }
         if (needsScale) {
             val scaleX = targetWidth.toFloat() / rotatedWidth.toFloat()

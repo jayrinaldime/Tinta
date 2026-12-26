@@ -92,10 +92,12 @@ object PhotoOptimizer {
         width: Int,
         height: Int,
     ): IntArray {
-        val nPx = width * height
-        require(width > 0 && height > 0 && argb.size >= nPx) {
-            "Expected at least ${width}x$height ($nPx) pixels, got ${argb.size}"
+        require(width > 0 && height > 0) { "Dimensions must be positive: ${width}x$height" }
+        val total = width.toLong() * height.toLong()
+        require(total <= Int.MAX_VALUE && argb.size.toLong() >= total) {
+            "Expected at least ${width}x$height ($total) pixels, got ${argb.size}"
         }
+        val nPx = total.toInt()
 
         val stride = max(1, nPx / 20_000)
         val lHist = IntArray(256)
@@ -141,91 +143,95 @@ object PhotoOptimizer {
         val nBlk = min(5.0, max(0.0, 0.4 * (30.0 - p10))) * v
         val bSat = min(0.60, max(0.0, (82.0 - c75) / 80.0)) * v
 
-        val luma = DoubleArray(nPx)
+        val luma = FloatArray(nPx)
         for (idx in 0 until nPx) {
             val px = argb[idx]
-            luma[idx] = (77 * argbRed(px) + 150 * argbGreen(px) + 29 * argbBlue(px)) / 256.0
+            luma[idx] = (77 * argbRed(px) + 150 * argbGreen(px) + 29 * argbBlue(px)) / 256f
         }
         val blurred = boxBlurLuma(luma, width, height)
 
         val out = IntArray(nPx)
-        for (idx in 0 until nPx) {
-            val px = argb[idx]
-            val r = argbRed(px)
-            val g = argbGreen(px)
-            val b = argbBlue(px)
-            val a = (px ushr 24) and 0xFF
+        for (yRow in 0 until height) {
+            val rowOffset = yRow * width
+            val hasVerticalNeighbors = yRow in 1 until height - 1
+            for (xCol in 0 until width) {
+                val idx = rowOffset + xCol
+                val px = argb[idx]
+                val r = argbRed(px)
+                val g = argbGreen(px)
+                val b = argbBlue(px)
+                val a = (px ushr 24) and 0xFF
 
-            // Skip pure primary / BW pixels so crisp text & graphics stay untouched.
-            if (isPurePrimaryOrBw(r, g, b)) {
-                out[idx] = px
-                continue
-            }
-
-            val yVal = luma[idx]
-            val maxC = max(r, max(g, b))
-            val minC = min(r, min(g, b))
-            val chroma = maxC - minC
-            val col = idx % width
-            var u = yVal
-
-            if (col in 1 until width - 1 && idx in width until nPx - width) {
-                val l1 = luma[idx - 1]
-                val l2 = luma[idx + 1]
-                val l3 = luma[idx - width]
-                val l4 = luma[idx + width]
-                val avg = (l1 + l2 + l3 + l4) / 4.0
-                val diff = yVal - avg
-                val span = max(max(l1, l2), max(l3, l4)) - min(min(l1, l2), min(l3, l4))
-                if (span < 12.0 && abs(diff) < 4.0) {
-                    u += 0.3 * (avg - yVal)
+                // Skip pure primary / BW pixels so crisp text & graphics stay untouched.
+                if (isPurePrimaryOrBw(r, g, b)) {
+                    out[idx] = px
+                    continue
                 }
+
+                val yVal = luma[idx].toDouble()
+                val maxC = max(r, max(g, b))
+                val minC = min(r, min(g, b))
+                val chroma = maxC - minC
+                var u = yVal
+
+                if (hasVerticalNeighbors && xCol in 1 until width - 1) {
+                    val l1 = luma[idx - 1].toDouble()
+                    val l2 = luma[idx + 1].toDouble()
+                    val l3 = luma[idx - width].toDouble()
+                    val l4 = luma[idx + width].toDouble()
+                    val avg = (l1 + l2 + l3 + l4) / 4.0
+                    val diff = yVal - avg
+                    val span = max(max(l1, l2), max(l3, l4)) - min(min(l1, l2), min(l3, l4))
+                    if (span < 12.0 && abs(diff) < 4.0) {
+                        u += 0.3 * (avg - yVal)
+                    }
+                }
+
+                val detail = yVal - blurred[idx].toDouble()
+                u += (0.25 * detail).coerceIn(-5.0, 8.0) * v
+
+                val neutralW = 1.0 - smoothstep((chroma - 12.0) / 48.0)
+                val fMid =
+                    tMid *
+                        smoothstep((yVal - 110.0) / 65.0) *
+                        (1.0 - smoothstep((yVal - 215.0) / 40.0)) *
+                        neutralW
+                val yDark =
+                    iDark *
+                        smoothstep((yVal - 12.0) / 38.0) *
+                        (1.0 - smoothstep((yVal - 85.0) / 65.0))
+                val wBlk = nBlk * (1.0 - smoothstep(yVal / 55.0))
+
+                var sVal = (u + fMid + yDark - wBlk).coerceIn(0.0, 255.0)
+                if (k > 0.0 || xLift > 0.0) {
+                    sVal = (sVal + (sVal - p50) * k + xLift * smoothstep((sVal - 8.0) / 64.0)).coerceIn(0.0, 255.0)
+                }
+
+                var satGain =
+                    1.0 +
+                        bSat *
+                        (0.45 + 2.3 * (1.0 - smoothstep((chroma.toDouble() / max(1, maxC) - 0.12) / 0.65))) *
+                        smoothstep((chroma - 4.0) / 24.0) *
+                        smoothstep((yVal - 12.0) / 38.0) *
+                        (1.0 - smoothstep((yVal - 220.0) / 35.0))
+
+                val hiD = maxC - yVal
+                val loD = minC - yVal
+                if (hiD > 0.0) {
+                    satGain = min(satGain, (255.0 - sVal) / hiD)
+                }
+                if (loD < 0.0) {
+                    satGain = min(satGain, sVal / -loD)
+                }
+
+                out[idx] =
+                    packArgb(
+                        r = clampByte(sVal + (r - yVal) * satGain),
+                        g = clampByte(sVal + (g - yVal) * satGain),
+                        b = clampByte(sVal + (b - yVal) * satGain),
+                        a = a,
+                    )
             }
-
-            val detail = yVal - blurred[idx]
-            u += (0.25 * detail).coerceIn(-5.0, 8.0) * v
-
-            val neutralW = 1.0 - smoothstep((chroma - 12.0) / 48.0)
-            val fMid =
-                tMid *
-                    smoothstep((yVal - 110.0) / 65.0) *
-                    (1.0 - smoothstep((yVal - 215.0) / 40.0)) *
-                    neutralW
-            val yDark =
-                iDark *
-                    smoothstep((yVal - 12.0) / 38.0) *
-                    (1.0 - smoothstep((yVal - 85.0) / 65.0))
-            val wBlk = nBlk * (1.0 - smoothstep(yVal / 55.0))
-
-            var sVal = (u + fMid + yDark - wBlk).coerceIn(0.0, 255.0)
-            if (k > 0.0 || xLift > 0.0) {
-                sVal = (sVal + (sVal - p50) * k + xLift * smoothstep((sVal - 8.0) / 64.0)).coerceIn(0.0, 255.0)
-            }
-
-            var satGain =
-                1.0 +
-                    bSat *
-                    (0.45 + 2.3 * (1.0 - smoothstep((chroma.toDouble() / max(1, maxC) - 0.12) / 0.65))) *
-                    smoothstep((chroma - 4.0) / 24.0) *
-                    smoothstep((yVal - 12.0) / 38.0) *
-                    (1.0 - smoothstep((yVal - 220.0) / 35.0))
-
-            val hiD = maxC - yVal
-            val loD = minC - yVal
-            if (hiD > 0.0) {
-                satGain = min(satGain, (255.0 - sVal) / hiD)
-            }
-            if (loD < 0.0) {
-                satGain = min(satGain, sVal / -loD)
-            }
-
-            out[idx] =
-                packArgb(
-                    r = clampByte(sVal + (r - yVal) * satGain),
-                    g = clampByte(sVal + (g - yVal) * satGain),
-                    b = clampByte(sVal + (b - yVal) * satGain),
-                    a = a,
-                )
         }
 
         return out
@@ -257,12 +263,12 @@ object PhotoOptimizer {
     }
 
     private fun boxBlurLuma(
-        luma: DoubleArray,
+        luma: FloatArray,
         width: Int,
         height: Int,
-    ): DoubleArray {
+    ): FloatArray {
         val radius = min(width, height).div(100.0).roundToInt().coerceIn(2, 12)
-        val tmp = DoubleArray(width * height)
+        val tmp = FloatArray(width * height)
 
         for (y in 0 until height) {
             val row = y * width
@@ -274,7 +280,7 @@ object PhotoOptimizer {
             for (x in 0 until width) {
                 val lo = max(0, x - radius)
                 val hi = min(width - 1, x + radius)
-                tmp[row + x] = acc / (hi - lo + 1)
+                tmp[row + x] = (acc / (hi - lo + 1)).toFloat()
                 if (x - radius >= 0) {
                     acc -= luma[row + x - radius]
                 }
@@ -284,8 +290,8 @@ object PhotoOptimizer {
             }
         }
 
-        val out = DoubleArray(width * height)
-        val col = DoubleArray(height)
+        val out = FloatArray(width * height)
+        val col = FloatArray(height)
         for (x in 0 until width) {
             for (y in 0 until height) {
                 col[y] = tmp[y * width + x]
@@ -298,7 +304,7 @@ object PhotoOptimizer {
             for (y in 0 until height) {
                 val lo = max(0, y - radius)
                 val hi = min(height - 1, y + radius)
-                out[y * width + x] = acc / (hi - lo + 1)
+                out[y * width + x] = (acc / (hi - lo + 1)).toFloat()
                 if (y - radius >= 0) {
                     acc -= col[y - radius]
                 }

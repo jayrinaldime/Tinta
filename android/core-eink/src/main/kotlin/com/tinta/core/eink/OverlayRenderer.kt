@@ -6,7 +6,6 @@ import com.tinta.core.model.ShapeLayer
 import com.tinta.core.model.ShapeType
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -24,8 +23,9 @@ class ArgbImage(
 ) {
     init {
         require(width > 0 && height > 0) { "Dimensions must be positive: ${width}x$height" }
-        require(pixels.size == width * height) {
-            "Expected ${width * height} pixels, got ${pixels.size}"
+        val expected = width.toLong() * height.toLong()
+        require(expected <= Int.MAX_VALUE && pixels.size.toLong() == expected) {
+            "Expected $expected pixels, got ${pixels.size}"
         }
     }
 }
@@ -48,6 +48,12 @@ object OverlayRenderer {
         layer: ShapeLayer,
         simulatePhysical: Boolean,
     ) {
+        require(width > 0 && height > 0) { "Dimensions must be positive: ${width}x$height" }
+        val total = width.toLong() * height.toLong()
+        require(total <= Int.MAX_VALUE && targetArgb.size.toLong() >= total) {
+            "Expected at least $total target pixels, got ${targetArgb.size}"
+        }
+
         val fillColor =
             layer.fillColorHex
                 ?.takeIf { it.isNotBlank() }
@@ -58,6 +64,7 @@ object OverlayRenderer {
                 ?.let { EInkPalette.mapHexToNearestPigment(it, simulatePhysical) }
 
         if (fillColor == null && strokeColor == null) return
+        if (layer.type == ShapeType.LINE && strokeColor == null) return
 
         val cx = layer.x * width
         val cy = layer.y * height
@@ -67,22 +74,24 @@ object OverlayRenderer {
         val strokePx = (layer.strokeWidthDp * 2.1f * scaleFactor).coerceAtLeast(1f)
         val halfStroke = strokePx * 0.5f
 
+        val cornerRadius = min(halfW, halfH) * 0.36f
+        val arrowHeadLen = min(halfW * 0.65f, max(strokePx * 3.2f, 12f * scaleFactor))
+        val arrowHeadHalfH = arrowHeadLen * 0.62f
+
         val rad = Math.toRadians(-layer.rotationDeg.toDouble())
         val cosR = cos(rad).toFloat()
         val sinR = sin(rad).toFloat()
 
         // Conservative axis-aligned bounding box in canvas space
-        val pad = strokePx + if (layer.type == ShapeType.ARROW) max(strokePx * 2.5f, halfH * 0.7f) else 2f
-        val extX = abs(halfW * cosR) + abs(halfH * sinR) + pad
-        val extY = abs(halfW * sinR) + abs(halfH * cosR) + pad
+        val effHalfH = if (layer.type == ShapeType.ARROW) max(halfH, arrowHeadHalfH) else halfH
+        val pad = strokePx + 2f
+        val extX = abs(halfW * cosR) + abs(effHalfH * sinR) + pad
+        val extY = abs(halfW * sinR) + abs(effHalfH * cosR) + pad
+        if (cx + extX < 0f || cx - extX >= width || cy + extY < 0f || cy - extY >= height) return
         val minX = (cx - extX).toInt().coerceIn(0, width - 1)
         val maxX = (cx + extX).roundToInt().coerceIn(0, width - 1)
         val minY = (cy - extY).toInt().coerceIn(0, height - 1)
         val maxY = (cy + extY).roundToInt().coerceIn(0, height - 1)
-
-        val cornerRadius = min(halfW, halfH) * 0.36f
-        val arrowHeadLen = min(halfW * 0.65f, max(strokePx * 3.2f, 12f * scaleFactor))
-        val arrowHeadHalfH = arrowHeadLen * 0.62f
 
         for (y in minY..maxY) {
             val rowOffset = y * width
@@ -95,12 +104,12 @@ object OverlayRenderer {
                 when (layer.type) {
                     ShapeType.RECTANGLE -> {
                         val insideFill = abs(lx) <= halfW && abs(ly) <= halfH
-                        val sdf = boxSdf(lx, ly, halfW, halfH)
+                        val onStroke = strokeColor != null && abs(boxSdf(lx, ly, halfW, halfH)) <= halfStroke
                         paintFillAndStroke(
                             targetArgb,
                             rowOffset + x,
                             insideFill,
-                            abs(sdf) <= halfStroke,
+                            onStroke,
                             fillColor,
                             strokeColor,
                         )
@@ -137,20 +146,21 @@ object OverlayRenderer {
                         val by = halfH
                         val cxTri = -halfW
                         val cyTri = halfH
-                        val inside = pointInTriangle(lx, ly, ax, ay, bx, by, cxTri, cyTri)
-                        val edgeDist =
-                            min(
-                                pointToSegmentDistance(lx, ly, ax, ay, bx, by),
+                        val inside = fillColor != null && pointInTriangle(lx, ly, ax, ay, bx, by, cxTri, cyTri)
+                        val onStroke =
+                            strokeColor != null &&
                                 min(
-                                    pointToSegmentDistance(lx, ly, bx, by, cxTri, cyTri),
-                                    pointToSegmentDistance(lx, ly, cxTri, cyTri, ax, ay),
-                                ),
-                            )
+                                    pointToSegmentDistance(lx, ly, ax, ay, bx, by),
+                                    min(
+                                        pointToSegmentDistance(lx, ly, bx, by, cxTri, cyTri),
+                                        pointToSegmentDistance(lx, ly, cxTri, cyTri, ax, ay),
+                                    ),
+                                ) <= halfStroke
                         paintFillAndStroke(
                             targetArgb,
                             rowOffset + x,
                             inside,
-                            edgeDist <= halfStroke,
+                            onStroke,
                             fillColor,
                             strokeColor,
                         )
@@ -202,6 +212,12 @@ object OverlayRenderer {
         layer: ImageLayer,
         image: ArgbImage,
     ) {
+        require(width > 0 && height > 0) { "Dimensions must be positive: ${width}x$height" }
+        val total = width.toLong() * height.toLong()
+        require(total <= Int.MAX_VALUE && targetArgb.size.toLong() >= total) {
+            "Expected at least $total target pixels, got ${targetArgb.size}"
+        }
+
         val baseSize = min(width, height) * layer.scale.coerceIn(0.05f, 3f)
         val imgLongEdge = max(image.width, image.height).coerceAtLeast(1).toFloat()
         val drawW = image.width * (baseSize / imgLongEdge)
@@ -217,6 +233,7 @@ object OverlayRenderer {
 
         val extX = abs(halfDrawW * cosR) + abs(halfDrawH * sinR) + 1f
         val extY = abs(halfDrawW * sinR) + abs(halfDrawH * cosR) + 1f
+        if (cx + extX < 0f || cx - extX >= width || cy + extY < 0f || cy - extY >= height) return
         val minX = (cx - extX).toInt().coerceIn(0, width - 1)
         val maxX = (cx + extX).roundToInt().coerceIn(0, width - 1)
         val minY = (cy - extY).toInt().coerceIn(0, height - 1)
@@ -264,6 +281,11 @@ object OverlayRenderer {
         simulatePhysical: Boolean,
         drawText: (CanvasOverlay.Text) -> Unit = {},
     ) {
+        require(width > 0 && height > 0) { "Dimensions must be positive: ${width}x$height" }
+        val total = width.toLong() * height.toLong()
+        require(total <= Int.MAX_VALUE && targetArgb.size.toLong() >= total) {
+            "Expected at least $total target pixels, got ${targetArgb.size}"
+        }
         overlays.sortedBy { it.zIndex }.forEach { overlay ->
             when (overlay) {
                 is CanvasOverlay.Shape -> {
@@ -344,7 +366,9 @@ object OverlayRenderer {
     ): Float {
         val qx = abs(px) - halfW
         val qy = abs(py) - halfH
-        val outside = hypot(max(qx, 0f), max(qy, 0f))
+        val ox = max(qx, 0f)
+        val oy = max(qy, 0f)
+        val outside = sqrt(ox * ox + oy * oy)
         val inside = min(max(qx, qy), 0f)
         return outside + inside
     }
@@ -366,10 +390,15 @@ object OverlayRenderer {
         rx: Float,
         ry: Float,
     ): Float {
-        val nx = px / rx.coerceAtLeast(1f)
-        val ny = py / ry.coerceAtLeast(1f)
-        val len = sqrt(nx * nx + ny * ny)
-        return (len - 1f) * min(rx, ry)
+        val safeRx = rx.coerceAtLeast(1f)
+        val safeRy = ry.coerceAtLeast(1f)
+        val nx = px / safeRx
+        val ny = py / safeRy
+        val k0 = sqrt(nx * nx + ny * ny)
+        val gx = nx / safeRx
+        val gy = ny / safeRy
+        val k1 = sqrt(gx * gx + gy * gy)
+        return if (k1 > 1e-6f) k0 * (k0 - 1f) / k1 else -min(safeRx, safeRy)
     }
 
     private fun pointToSegmentDistance(
@@ -383,9 +412,15 @@ object OverlayRenderer {
         val abx = bx - ax
         val aby = by - ay
         val lenSq = abx * abx + aby * aby
-        if (lenSq <= 0.0001f) return hypot(px - ax, py - ay)
+        if (lenSq <= 0.0001f) {
+            val dx = px - ax
+            val dy = py - ay
+            return sqrt(dx * dx + dy * dy)
+        }
         val t = (((px - ax) * abx + (py - ay) * aby) / lenSq).coerceIn(0f, 1f)
-        return hypot(px - (ax + t * abx), py - (ay + t * aby))
+        val dx = px - (ax + t * abx)
+        val dy = py - (ay + t * aby)
+        return sqrt(dx * dx + dy * dy)
     }
 
     private fun pointInTriangle(

@@ -1,7 +1,6 @@
 package tinta.jayrinaldi.me
 
 import android.app.PendingIntent
-import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -38,14 +37,15 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -57,13 +57,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.scale
-import com.tinta.core.ble.BleDiagnosticsBuffer
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tinta.core.ble.DiscoveredBleDevice
 import com.tinta.core.ble.InkCardProtocol
 import com.tinta.core.ble.UploadPayload
 import com.tinta.core.ble.service.BleUploadRequest
 import com.tinta.core.ble.service.BleUploadService
-import com.tinta.core.ble.transport.AndroidBleScanner
 import com.tinta.core.ble.transport.AndroidBleTransport
 import com.tinta.core.eink.ColumnMajorPacker
 import com.tinta.core.eink.EInkDitherer
@@ -80,14 +81,10 @@ import com.tinta.core.model.TargetDeviceSpec
 import com.tinta.core.model.UploadState
 import com.tinta.core.model.activeSlidesForUpload
 import com.tinta.core.model.newEntityId
-import com.tinta.core.storage.DisplayProfileStore
-import com.tinta.core.storage.DraftManager
-import com.tinta.core.storage.ImageCopier
 import com.tinta.core.storage.ProjectRepository
 import com.tinta.core.storage.ProjectSummary
 import com.tinta.feature.displays.DisplayPill
 import com.tinta.feature.displays.DisplaysBottomSheet
-import com.tinta.feature.displays.DisplaysController
 import com.tinta.feature.displays.FirstRunDisplayScreen
 import com.tinta.feature.slideshow.SlideshowScreen
 import com.tinta.feature.slideshow.SlideshowViewModel
@@ -120,6 +117,7 @@ import tinta.jayrinaldi.me.ui.theme.ThemeMode
 import tinta.jayrinaldi.me.ui.theme.TintaTheme
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicLong
 import android.graphics.Color as AndroidColor
 
 private enum class UploadMode {
@@ -142,7 +140,7 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
         setContent {
             val useDark = isSystemInDarkTheme()
-            SideEffect {
+            DisposableEffect(useDark) {
                 val barStyle =
                     if (useDark) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -150,6 +148,7 @@ class MainActivity : ComponentActivity() {
                         SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
                     }
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                onDispose {}
             }
             TintaTheme(themeMode = ThemeMode.SYSTEM) {
                 val shareRequest by pendingShareRequest.collectAsState()
@@ -182,22 +181,45 @@ private fun TintaAppShell(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val displayStore = remember { DisplayProfileStore(File(context.filesDir, "tinta")) }
-    val projectRepository = remember { ProjectRepository(File(context.filesDir, "tinta/projects")) }
-    val appPrefs = remember { context.getSharedPreferences("tinta_prefs", Context.MODE_PRIVATE) }
-    val draftManager =
-        remember {
-            DraftManager(
-                draftDir = File(context.cacheDir, "draft"),
-                projectRepository = projectRepository,
-            )
-        }
-    val imageCopier = remember { ImageCopier(context.contentResolver) }
-    val diagnostics = remember { BleDiagnosticsBuffer() }
-    val scanner = remember { AndroidBleScanner(context, diagnostics) }
-    val displaysController = remember { DisplaysController(displayStore) }
-    val studioViewModel = remember { StudioViewModel(projectRepository, draftManager) }
-    val slideshowViewModel = remember { SlideshowViewModel(projectRepository, draftManager) }
+    val appContainer = remember(context) { (context.applicationContext as TintaApplication).container }
+    val projectRepository = appContainer.projectRepository
+    val appPrefs = appContainer.appPrefs
+    val draftManager = appContainer.draftManager
+    val imageCopier = appContainer.imageCopier
+    val diagnostics = appContainer.diagnostics
+    val scanner = appContainer.scanner
+    val displaysController = appContainer.displaysController
+
+    val studioViewModel: StudioViewModel =
+        viewModel(
+            factory =
+                remember(projectRepository, draftManager) {
+                    object : ViewModelProvider.Factory {
+                        @Suppress("UNCHECKED_CAST")
+                        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                            StudioViewModel(
+                                projectRepository = projectRepository,
+                                draftManager = draftManager,
+                                ioDispatcher = Dispatchers.IO,
+                                persistDebounceMs = 250L,
+                            ) as T
+                    }
+                },
+        )
+    val slideshowViewModel: SlideshowViewModel =
+        viewModel(
+            factory =
+                remember(projectRepository, draftManager) {
+                    object : ViewModelProvider.Factory {
+                        @Suppress("UNCHECKED_CAST")
+                        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                            SlideshowViewModel(
+                                projectRepository = projectRepository,
+                                draftManager = draftManager,
+                            ) as T
+                    }
+                },
+        )
 
     val displaysState by displaysController.uiState.collectAsState()
     val studioState by studioViewModel.uiState.collectAsState()
@@ -205,19 +227,22 @@ private fun TintaAppShell(
     val serviceUploadState by BleUploadService.uploadState.collectAsState()
     val diagEntries by diagnostics.entries.collectAsState()
 
-    var showSplash by remember { mutableStateOf(true) }
-    var selectedTab by remember { mutableStateOf(TintaTab.STUDIO) }
-    var showDisplaysSheet by remember { mutableStateOf(false) }
-    var showProjectsSheet by remember { mutableStateOf(false) }
-    var uploadMode by remember { mutableStateOf<UploadMode?>(null) }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
+    var selectedTab by rememberSaveable { mutableStateOf(TintaTab.STUDIO) }
+    var showDisplaysSheet by rememberSaveable { mutableStateOf(false) }
+    var showProjectsSheet by rememberSaveable { mutableStateOf(false) }
+    var uploadMode by rememberSaveable { mutableStateOf<UploadMode?>(null) }
     var scanJob by remember { mutableStateOf<Job?>(null) }
     var hasBlePermission by remember { mutableStateOf(BlePermissionCoordinator.hasBlePermissions(context)) }
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var renderedResult by remember { mutableStateOf<RenderedEInkResult?>(null) }
     var utilityPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val renderGeneration = remember { AtomicLong(0L) }
+    val fullResGeneration = remember { AtomicLong(0L) }
 
-    var activeProjectName by remember { mutableStateOf<String?>(null) }
-    var savedProjects by remember { mutableStateOf(projectRepository.listProjects()) }
+    var activeProjectName by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedProjects by remember { mutableStateOf<List<ProjectSummary>>(emptyList()) }
+    var hasUnsavedUnnamedDraft by remember { mutableStateOf(false) }
     val queueThumbnails = remember { mutableStateMapOf<String, Bitmap>() }
     val overlayBitmaps = remember { mutableStateMapOf<String, Bitmap>() }
     val projectThumbStrips = remember { mutableStateMapOf<String, List<Bitmap>>() }
@@ -265,23 +290,26 @@ private fun TintaAppShell(
     }
 
     fun refreshProjectsList() {
-        val list = projectRepository.listProjects()
-        savedProjects = list
         scope.launch {
-            val strips =
+            val (list, strips, hasDraft) =
                 withContext(Dispatchers.IO) {
-                    buildMap<String, List<Bitmap>> {
-                        list.forEach { summary ->
-                            val loaded = projectRepository.loadProject(summary.metadata.id) ?: return@forEach
-                            val bitmaps =
-                                loaded.slides.take(5).mapNotNull { slide ->
-                                    val thumb = projectRepository.slideThumbFile(summary.metadata.id, slide)
-                                    if (thumb.isFile) BitmapFactory.decodeFile(thumb.absolutePath) else null
-                                }
-                            put(summary.metadata.id, bitmaps)
+                    val projects = projectRepository.listProjects()
+                    val thumbStrips =
+                        buildMap<String, List<Bitmap>> {
+                            projects.forEach { summary ->
+                                val loaded = projectRepository.loadProject(summary.metadata.id) ?: return@forEach
+                                val bitmaps =
+                                    loaded.slides.take(5).mapNotNull { slide ->
+                                        val thumb = projectRepository.slideThumbFile(summary.metadata.id, slide)
+                                        if (thumb.isFile) BitmapFactory.decodeFile(thumb.absolutePath) else null
+                                    }
+                                put(summary.metadata.id, bitmaps)
+                            }
                         }
-                    }
+                    Triple(projects, thumbStrips, draftManager.hasUnsavedUnnamedWork())
                 }
+            savedProjects = list
+            hasUnsavedUnnamedDraft = hasDraft
             projectThumbStrips.clear()
             projectThumbStrips.putAll(strips)
         }
@@ -343,6 +371,7 @@ private fun TintaAppShell(
                         targetWidth = targetWidth,
                         targetHeight = targetHeight,
                         previewScaleDivisor = previewScaleDivisor,
+                        includeGestureLayers = false,
                     ).previewBitmap
             } finally {
                 slideOverlays.values.forEach { it.recycle() }
@@ -633,28 +662,34 @@ private fun TintaAppShell(
     }
 
     fun openProject(summary: ProjectSummary) {
-        val loaded = projectRepository.loadProject(summary.metadata.id) ?: return
-        persistLastProjectId(loaded.metadata.id)
-        activeProjectName = loaded.metadata.name
-        val orientation = loaded.metadata.orientation
-        slideshowViewModel.loadQueue(
-            projectId = loaded.metadata.id,
-            slides = loaded.slides,
-            slideshow = loaded.slideshow,
-            maxActiveSlots = loaded.metadata.targetDevice.maxSlideshowSlots,
-            orientation = orientation,
-        )
-        refreshQueueThumbnails(loaded.metadata.id)
-        val firstSlide = loaded.slides.firstOrNull()
-        if (firstSlide != null) {
-            loadSlideIntoStudio(loaded.metadata.id, firstSlide, orientation = orientation)
-        } else {
-            sourceBitmap = null
-            renderedResult = null
-            studioViewModel.setActiveProjectId(loaded.metadata.id, orientation = orientation)
-            selectedTab = TintaTab.STUDIO
+        scope.launch {
+            val loaded =
+                withContext(Dispatchers.IO) {
+                    projectRepository.loadProject(summary.metadata.id)
+                } ?: return@launch
+            persistLastProjectId(loaded.metadata.id)
+            activeProjectName = loaded.metadata.name
+            overlayBitmaps.clear()
+            val orientation = loaded.metadata.orientation
+            slideshowViewModel.loadQueue(
+                projectId = loaded.metadata.id,
+                slides = loaded.slides,
+                slideshow = loaded.slideshow,
+                maxActiveSlots = loaded.metadata.targetDevice.maxSlideshowSlots,
+                orientation = orientation,
+            )
+            refreshQueueThumbnails(loaded.metadata.id)
+            val firstSlide = loaded.slides.firstOrNull()
+            if (firstSlide != null) {
+                loadSlideIntoStudio(loaded.metadata.id, firstSlide, orientation = orientation)
+            } else {
+                sourceBitmap = null
+                renderedResult = null
+                studioViewModel.setActiveProjectId(loaded.metadata.id, orientation = orientation)
+                selectedTab = TintaTab.STUDIO
+            }
+            showProjectsSheet = false
         }
-        showProjectsSheet = false
     }
 
     fun resetToEmptyStudio() {
@@ -663,6 +698,7 @@ private fun TintaAppShell(
         sourceBitmap = null
         renderedResult = null
         queueThumbnails.clear()
+        overlayBitmaps.clear()
         studioViewModel.setActiveProjectId(null, orientation = ProjectOrientation.PORTRAIT)
         slideshowViewModel.loadQueue(
             projectId = null,
@@ -674,24 +710,47 @@ private fun TintaAppShell(
     }
 
     fun guardUnnamedDraft(action: () -> Unit) {
-        if (studioState.activeProjectId == null && draftManager.hasUnsavedUnnamedWork()) {
-            pendingActionAfterGuard = action
-        } else {
-            action()
+        scope.launch {
+            val hasDraft =
+                studioState.activeProjectId == null &&
+                    withContext(Dispatchers.IO) { draftManager.hasUnsavedUnnamedWork() }
+            if (hasDraft) {
+                pendingActionAfterGuard = action
+            } else {
+                action()
+            }
         }
     }
 
     // Initial load of projects, existing draft, or last opened project
     LaunchedEffect(Unit) {
         refreshProjectsList()
-        if (draftManager.hasUnsavedUnnamedWork()) {
-            slideshowViewModel.refreshFromStorage(null)
+        val existingSlide = studioViewModel.uiState.value.slide
+        if (existingSlide != null && sourceBitmap == null) {
+            // Activity recreated after config change while ViewModels survived: reload source/overlay bitmaps.
+            val dir = activeSlidesDir(studioViewModel.uiState.value.activeProjectId)
+            if (existingSlide.usesPhotoBackground) {
+                sourceBitmap =
+                    withContext(Dispatchers.IO) {
+                        val srcFile = File(dir, existingSlide.sourceFile)
+                        if (srcFile.isFile) BitmapFactory.decodeFile(srcFile.absolutePath) else null
+                    }
+            }
+            loadOverlayBitmapsForSlide(studioViewModel.uiState.value.activeProjectId, existingSlide)
+            refreshQueueThumbnails(studioViewModel.uiState.value.activeProjectId)
+            return@LaunchedEffect
+        }
+        val hasDraft = withContext(Dispatchers.IO) { draftManager.hasUnsavedUnnamedWork() }
+        if (hasDraft) {
+            withContext(Dispatchers.IO) { slideshowViewModel.refreshFromStorage(null) }
             refreshQueueThumbnails(null)
         } else {
             val lastId = appPrefs.getString("last_project_id", null)
             val summary =
                 if (lastId != null) {
-                    projectRepository.listProjects().firstOrNull { it.metadata.id == lastId }
+                    withContext(Dispatchers.IO) {
+                        projectRepository.listProjects().firstOrNull { it.metadata.id == lastId }
+                    }
                 } else {
                     null
                 }
@@ -838,10 +897,40 @@ private fun TintaAppShell(
                 withContext(Dispatchers.Default) {
                     when (mode) {
                         UploadMode.SINGLE_STUDIO -> {
-                            val rendered = renderedResult ?: return@withContext null
-                            UploadPayload.SingleImage(
-                                rendered.packForHardware(spec.width, spec.height, studioUploadOrientation),
-                            )
+                            val expectedPixels = spec.width * spec.height
+                            val currentRendered = renderedResult
+                            if (currentRendered != null && currentRendered.indices.size == expectedPixels) {
+                                UploadPayload.SingleImage(
+                                    currentRendered.packForHardware(spec.width, spec.height, studioUploadOrientation),
+                                )
+                            } else {
+                                val slide = studioState.slide ?: return@withContext null
+                                val bmp = sourceBitmap
+                                if (bmp == null && slide.usesPhotoBackground) return@withContext null
+                                val full =
+                                    EInkPreviewRenderer.render(
+                                        context = context,
+                                        source = bmp,
+                                        transform = slide.transform,
+                                        adjustments = slide.adjustments,
+                                        textLayers = slide.textLayers,
+                                        background = slide.effectiveBackground,
+                                        imageLayers = slide.imageLayers,
+                                        shapeLayers = slide.shapeLayers,
+                                        overlayBitmaps = overlayBitmaps.toMap(),
+                                        targetWidth = spec.logicalWidth(studioUploadOrientation),
+                                        targetHeight = spec.logicalHeight(studioUploadOrientation),
+                                        previewScaleDivisor = 1,
+                                        includeGestureLayers = false,
+                                    )
+                                val packed =
+                                    try {
+                                        full.packForHardware(spec.width, spec.height, studioUploadOrientation)
+                                    } finally {
+                                        full.recycle()
+                                    }
+                                UploadPayload.SingleImage(packed)
+                            }
                         }
 
                         UploadMode.SLIDESHOW_QUEUE -> {
@@ -885,10 +974,15 @@ private fun TintaAppShell(
                                             overlayBitmaps = slideOverlayBitmaps,
                                             targetWidth = slideLogicalW,
                                             targetHeight = slideLogicalH,
+                                            includeGestureLayers = false,
                                         )
                                     slideOverlayBitmaps.values.forEach { it.recycle() }
                                     bmp?.recycle()
-                                    rendered.packForHardware(spec.width, spec.height, slideUploadOrientation)
+                                    try {
+                                        rendered.packForHardware(spec.width, spec.height, slideUploadOrientation)
+                                    } finally {
+                                        rendered.recycle()
+                                    }
                                 }
                             if (packedList.isEmpty()) {
                                 null
@@ -969,6 +1063,7 @@ private fun TintaAppShell(
             .collect { (bmp, slide, orientation) ->
                 val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
                 val snapshotOverlays = overlayBitmaps.toMap()
+                val fastGen = renderGeneration.incrementAndGet()
                 val fastResult =
                     withContext(Dispatchers.Default) {
                         EInkPreviewRenderer.render(
@@ -986,7 +1081,12 @@ private fun TintaAppShell(
                             previewScaleDivisor = 2,
                         )
                     }
-                renderedResult = fastResult
+                // Never overwrite a newer full-res render with a slower-finishing half-res preview.
+                if (fastGen > fullResGeneration.get()) {
+                    renderedResult = fastResult
+                } else {
+                    fastResult.recycle()
+                }
             }
     }
 
@@ -1009,6 +1109,7 @@ private fun TintaAppShell(
         val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
         val snapshotOverlays = overlayBitmaps.toMap()
         delay(140L)
+        val fullGen = renderGeneration.incrementAndGet()
         studioViewModel.setRendering(true)
         val fullResult =
             withContext(Dispatchers.Default) {
@@ -1027,6 +1128,7 @@ private fun TintaAppShell(
                     previewScaleDivisor = 1,
                 )
             }
+        fullResGeneration.set(fullGen)
         renderedResult = fullResult
         studioViewModel.setRendering(false)
 
@@ -1215,6 +1317,7 @@ private fun TintaAppShell(
                             onBrightnessChange = { studioViewModel.updateBrightness(it) },
                             onContrastChange = { studioViewModel.updateContrast(it) },
                             onSaturationChange = { studioViewModel.updateSaturation(it) },
+                            onResetTune = { studioViewModel.resetTune() },
                             onAddTextLayer = { studioViewModel.addTextLayer() },
                             onSelectTextLayer = { studioViewModel.selectTextLayer(it) },
                             onToggleOrientation = {
@@ -1391,43 +1494,58 @@ private fun TintaAppShell(
                     projects = savedProjects,
                     projectThumbStrips = projectThumbStrips,
                     activeProjectId = studioState.activeProjectId,
-                    hasUnsavedUnnamedDraft = draftManager.hasUnsavedUnnamedWork(),
+                    hasUnsavedUnnamedDraft = hasUnsavedUnnamedDraft,
                     onDismiss = { showProjectsSheet = false },
                     onCreateNewProject = { name ->
                         guardUnnamedDraft {
-                            val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
-                            val created = projectRepository.createProject(name, spec)
-                            persistLastProjectId(created.id)
-                            activeProjectName = created.name
-                            sourceBitmap = null
-                            renderedResult = null
-                            queueThumbnails.clear()
-                            studioViewModel.setActiveProjectId(created.id, orientation = created.orientation)
-                            slideshowViewModel.refreshFromStorage(created.id)
-                            refreshProjectsList()
-                            showProjectsSheet = false
-                            selectedTab = TintaTab.STUDIO
+                            scope.launch {
+                                val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
+                                val created =
+                                    withContext(Dispatchers.IO) {
+                                        projectRepository.createProject(name, spec)
+                                    }
+                                persistLastProjectId(created.id)
+                                activeProjectName = created.name
+                                sourceBitmap = null
+                                renderedResult = null
+                                queueThumbnails.clear()
+                                overlayBitmaps.clear()
+                                studioViewModel.setActiveProjectId(created.id, orientation = created.orientation)
+                                withContext(Dispatchers.IO) { slideshowViewModel.refreshFromStorage(created.id) }
+                                refreshProjectsList()
+                                showProjectsSheet = false
+                                selectedTab = TintaTab.STUDIO
+                            }
                         }
                     },
                     onSaveUnnamedDraft = { name ->
-                        val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
-                        val promoted = draftManager.promoteDraftToProject(name, spec)
-                        persistLastProjectId(promoted.metadata.id)
-                        activeProjectName = promoted.metadata.name
-                        studioViewModel.setActiveProjectId(
-                            promoted.metadata.id,
-                            orientation = promoted.metadata.orientation,
-                        )
-                        slideshowViewModel.loadQueue(
-                            projectId = promoted.metadata.id,
-                            slides = promoted.slides,
-                            slideshow = promoted.slideshow,
-                            maxActiveSlots = promoted.metadata.targetDevice.maxSlideshowSlots,
-                            orientation = promoted.metadata.orientation,
-                        )
-                        refreshQueueThumbnails(promoted.metadata.id)
-                        refreshProjectsList()
-                        showProjectsSheet = false
+                        scope.launch {
+                            val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
+                            val promoted =
+                                withContext(Dispatchers.IO) {
+                                    draftManager.promoteDraftToProject(
+                                        name = name,
+                                        targetDevice = spec,
+                                        orientation = studioState.orientation,
+                                    )
+                                }
+                            persistLastProjectId(promoted.metadata.id)
+                            activeProjectName = promoted.metadata.name
+                            studioViewModel.setActiveProjectId(
+                                promoted.metadata.id,
+                                orientation = promoted.metadata.orientation,
+                            )
+                            slideshowViewModel.loadQueue(
+                                projectId = promoted.metadata.id,
+                                slides = promoted.slides,
+                                slideshow = promoted.slideshow,
+                                maxActiveSlots = promoted.metadata.targetDevice.maxSlideshowSlots,
+                                orientation = promoted.metadata.orientation,
+                            )
+                            refreshQueueThumbnails(promoted.metadata.id)
+                            refreshProjectsList()
+                            showProjectsSheet = false
+                        }
                     },
                     onSelectProject = { summary ->
                         if (summary.metadata.id == studioState.activeProjectId) {
@@ -1437,22 +1555,35 @@ private fun TintaAppShell(
                         }
                     },
                     onDuplicateProject = { summary, newName ->
-                        projectRepository.duplicateProject(summary.metadata.id, newName)
-                        refreshProjectsList()
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                projectRepository.duplicateProject(summary.metadata.id, newName)
+                            }
+                            refreshProjectsList()
+                        }
                     },
                     onRenameProject = { summary, newName ->
-                        val updated = projectRepository.renameProject(summary.metadata.id, newName)
-                        if (updated.id == studioState.activeProjectId) {
-                            activeProjectName = updated.name
+                        scope.launch {
+                            val updated =
+                                withContext(Dispatchers.IO) {
+                                    projectRepository.renameProject(summary.metadata.id, newName)
+                                }
+                            if (updated.id == studioState.activeProjectId) {
+                                activeProjectName = updated.name
+                            }
+                            refreshProjectsList()
                         }
-                        refreshProjectsList()
                     },
                     onDeleteProject = { summary ->
-                        projectRepository.deleteProject(summary.metadata.id)
-                        if (summary.metadata.id == studioState.activeProjectId) {
-                            resetToEmptyStudio()
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                projectRepository.deleteProject(summary.metadata.id)
+                            }
+                            if (summary.metadata.id == studioState.activeProjectId) {
+                                resetToEmptyStudio()
+                            }
+                            refreshProjectsList()
                         }
-                        refreshProjectsList()
                     },
                 )
             }
@@ -1609,10 +1740,12 @@ private fun TintaAppShell(
                         pendingActionAfterGuard = null
                     },
                     onDiscardAndContinue = {
-                        draftManager.discardDraft()
                         val action = pendingAction
                         pendingActionAfterGuard = null
-                        action()
+                        scope.launch {
+                            withContext(Dispatchers.IO) { draftManager.discardDraft() }
+                            action()
+                        }
                     },
                     onNameAndSave = {
                         showNameDraftForGuard = true
@@ -1628,12 +1761,20 @@ private fun TintaAppShell(
                     onDismiss = { showNameDraftForGuard = false },
                     onConfirm = { name ->
                         showNameDraftForGuard = false
-                        val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
-                        draftManager.promoteDraftToProject(name, spec)
-                        refreshProjectsList()
                         val action = pendingActionAfterGuard
                         pendingActionAfterGuard = null
-                        action?.invoke()
+                        scope.launch {
+                            val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
+                            withContext(Dispatchers.IO) {
+                                draftManager.promoteDraftToProject(
+                                    name = name,
+                                    targetDevice = spec,
+                                    orientation = studioState.orientation,
+                                )
+                            }
+                            refreshProjectsList()
+                            action?.invoke()
+                        }
                     },
                 )
             }

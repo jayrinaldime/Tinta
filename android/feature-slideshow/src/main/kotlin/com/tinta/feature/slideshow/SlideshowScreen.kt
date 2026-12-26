@@ -51,11 +51,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,12 +84,12 @@ import com.tinta.core.model.SlideItem
 
 /**
  * Main **Slideshow** queue screen:
- * - Header with active/total pill, 6-segment active bar, and **Full Screen ⤢** button.
- * - Unlimited 2-column `LazyVerticalGrid` highlighting slots `01`–`06` in amber and displaying
+ * - Header with active/total pill and 6-segment active bar.
+ * - Unlimited 2-column `LazyVerticalGrid` highlighting slots `01`–`06` and displaying
  *   a *"Standby · Drag into top 6 to upload"* divider before slot `07+`.
  * - Press-and-hold drag-to-reorder with haptic feedback and lift animation.
- * - **Switch Every** picker card with preset chips and clamped Custom H/M/S inputs.
- * - Equal 50/50 **Stop** and **Review & Upload** buttons.
+ * - Docked bottom action bar with Switch Every sheet, New Slide, Fullscreen, Play Stored,
+ *   Stop, and Upload actions.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,20 +98,20 @@ fun SlideshowScreen(
     thumbnails: Map<String, Bitmap>,
     onMoveSlide: (fromIndex: Int, toIndex: Int) -> Unit,
     onDeleteSlide: (slideId: String) -> Unit,
-    onDuplicateSlide: (slideId: String) -> Unit = {},
     onEditSlide: (SlideItem) -> Unit,
-    onRenderFullscreenSlide: (suspend (SlideItem) -> Bitmap?)? = null,
     onOpenFullscreen: (index: Int) -> Unit,
     onCloseFullscreen: () -> Unit,
     onSelectPresetInterval: (Int) -> Unit,
     onSelectCustomIntervalMode: () -> Unit,
     onCustomHmsChange: (hours: Int, minutes: Int, seconds: Int) -> Unit,
     onAddPhotos: () -> Unit,
-    onNewSlide: () -> Unit = onAddPhotos,
-    onPlayStoredSlideshow: () -> Unit = {},
     onStopSlideshow: () -> Unit,
     onReviewAndUpload: () -> Unit,
     modifier: Modifier = Modifier,
+    onDuplicateSlide: (slideId: String) -> Unit = {},
+    onRenderFullscreenSlide: (suspend (SlideItem) -> Bitmap?)? = null,
+    onNewSlide: () -> Unit = onAddPhotos,
+    onPlayStoredSlideshow: () -> Unit = {},
 ) {
     val haptic = LocalHapticFeedback.current
     val itemBounds = remember { mutableMapOf<String, Rect>() }
@@ -116,12 +119,59 @@ fun SlideshowScreen(
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var dragAnchorIndex by remember { mutableIntStateOf(-1) }
-    var showIntervalSheet by remember { mutableStateOf(false) }
+    var showIntervalSheet by rememberSaveable { mutableStateOf(false) }
+
+    val latestSlides by rememberUpdatedState(uiState.slides)
+    val latestOnMoveSlide by rememberUpdatedState(onMoveSlide)
 
     val activeSlots = uiState.activeSlides
     val standbySlots = uiState.standbySlides
     val hasSlides = uiState.slides.isNotEmpty()
     val disabledIconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+
+    fun startDragFor(slideId: String) {
+        val currentIdx = latestSlides.indexOfFirst { it.id == slideId }
+        if (currentIdx < 0) return
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        draggingSlideId = slideId
+        dragAnchorIndex = currentIdx
+        dragOffsetX = 0f
+        dragOffsetY = 0f
+    }
+
+    fun handleDragDeltaFor(
+        slideId: String,
+        dx: Float,
+        dy: Float,
+    ) {
+        dragOffsetX += dx
+        dragOffsetY += dy
+        val currentRect = itemBounds[slideId] ?: return
+        val cx = currentRect.center.x + dragOffsetX
+        val cy = currentRect.center.y + dragOffsetY
+        val targetId =
+            itemBounds.entries
+                .firstOrNull { (id, rect) ->
+                    id != slideId && rect.contains(Offset(cx, cy))
+                }?.key
+        if (targetId != null) {
+            val targetIndex = latestSlides.indexOfFirst { it.id == targetId }
+            if (targetIndex >= 0 && dragAnchorIndex >= 0 && targetIndex != dragAnchorIndex) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                latestOnMoveSlide(dragAnchorIndex, targetIndex)
+                dragAnchorIndex = targetIndex
+                dragOffsetX = 0f
+                dragOffsetY = 0f
+            }
+        }
+    }
+
+    fun endDrag() {
+        draggingSlideId = null
+        dragAnchorIndex = -1
+        dragOffsetX = 0f
+        dragOffsetY = 0f
+    }
 
     Column(
         modifier =
@@ -167,45 +217,14 @@ fun SlideshowScreen(
                         dragOffsetX = if (isDragging) dragOffsetX else 0f,
                         dragOffsetY = if (isDragging) dragOffsetY else 0f,
                         onBoundsChanged = { rect -> itemBounds[slide.id] = rect },
+                        onBoundsDisposed = { itemBounds.remove(slide.id) },
                         onTap = { onOpenFullscreen(index) },
                         onDuplicate = { onDuplicateSlide(slide.id) },
                         onEdit = { onEditSlide(slide) },
                         onDelete = { onDeleteSlide(slide.id) },
-                        onDragStart = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            draggingSlideId = slide.id
-                            dragAnchorIndex = index
-                            dragOffsetX = 0f
-                            dragOffsetY = 0f
-                        },
-                        onDragDelta = { dx, dy ->
-                            dragOffsetX += dx
-                            dragOffsetY += dy
-                            val currentRect = itemBounds[slide.id] ?: return@QueueSlideCard
-                            val cx = currentRect.center.x + dragOffsetX
-                            val cy = currentRect.center.y + dragOffsetY
-                            val targetId =
-                                itemBounds.entries
-                                    .firstOrNull { (id, rect) ->
-                                        id != slide.id && rect.contains(Offset(cx, cy))
-                                    }?.key
-                            if (targetId != null) {
-                                val targetIndex = uiState.slides.indexOfFirst { it.id == targetId }
-                                if (targetIndex >= 0 && dragAnchorIndex >= 0 && targetIndex != dragAnchorIndex) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onMoveSlide(dragAnchorIndex, targetIndex)
-                                    dragAnchorIndex = targetIndex
-                                    dragOffsetX = 0f
-                                    dragOffsetY = 0f
-                                }
-                            }
-                        },
-                        onDragEnd = {
-                            draggingSlideId = null
-                            dragAnchorIndex = -1
-                            dragOffsetX = 0f
-                            dragOffsetY = 0f
-                        },
+                        onDragStart = { startDragFor(slide.id) },
+                        onDragDelta = { dx, dy -> handleDragDeltaFor(slide.id, dx, dy) },
+                        onDragEnd = { endDrag() },
                     )
                 }
 
@@ -231,45 +250,14 @@ fun SlideshowScreen(
                             dragOffsetX = if (isDragging) dragOffsetX else 0f,
                             dragOffsetY = if (isDragging) dragOffsetY else 0f,
                             onBoundsChanged = { rect -> itemBounds[slide.id] = rect },
+                            onBoundsDisposed = { itemBounds.remove(slide.id) },
                             onTap = { onOpenFullscreen(globalIndex) },
                             onDuplicate = { onDuplicateSlide(slide.id) },
                             onEdit = { onEditSlide(slide) },
                             onDelete = { onDeleteSlide(slide.id) },
-                            onDragStart = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                draggingSlideId = slide.id
-                                dragAnchorIndex = globalIndex
-                                dragOffsetX = 0f
-                                dragOffsetY = 0f
-                            },
-                            onDragDelta = { dx, dy ->
-                                dragOffsetX += dx
-                                dragOffsetY += dy
-                                val currentRect = itemBounds[slide.id] ?: return@QueueSlideCard
-                                val cx = currentRect.center.x + dragOffsetX
-                                val cy = currentRect.center.y + dragOffsetY
-                                val targetId =
-                                    itemBounds.entries
-                                        .firstOrNull { (id, rect) ->
-                                            id != slide.id && rect.contains(Offset(cx, cy))
-                                        }?.key
-                                if (targetId != null) {
-                                    val targetIndex = uiState.slides.indexOfFirst { it.id == targetId }
-                                    if (targetIndex >= 0 && dragAnchorIndex >= 0 && targetIndex != dragAnchorIndex) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onMoveSlide(dragAnchorIndex, targetIndex)
-                                        dragAnchorIndex = targetIndex
-                                        dragOffsetX = 0f
-                                        dragOffsetY = 0f
-                                    }
-                                }
-                            },
-                            onDragEnd = {
-                                draggingSlideId = null
-                                dragAnchorIndex = -1
-                                dragOffsetX = 0f
-                                dragOffsetY = 0f
-                            },
+                            onDragStart = { startDragFor(slide.id) },
+                            onDragDelta = { dx, dy -> handleDragDeltaFor(slide.id, dx, dy) },
+                            onDragEnd = { endDrag() },
                         )
                     }
                 }
@@ -542,6 +530,7 @@ private fun QueueSlideCard(
     dragOffsetX: Float,
     dragOffsetY: Float,
     onBoundsChanged: (Rect) -> Unit,
+    onBoundsDisposed: () -> Unit,
     onTap: () -> Unit,
     onDuplicate: () -> Unit,
     onEdit: () -> Unit,
@@ -550,6 +539,14 @@ private fun QueueSlideCard(
     onDragDelta: (dx: Float, dy: Float) -> Unit,
     onDragEnd: () -> Unit,
 ) {
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnBoundsDisposed by rememberUpdatedState(onBoundsDisposed)
+    DisposableEffect(slide.id) {
+        onDispose { latestOnBoundsDisposed() }
+    }
+
     val scale by animateFloatAsState(if (isDragging) 1.05f else 1f, label = "card_scale")
     val elevation by animateDpAsState(if (isDragging) 12.dp else 2.dp, label = "card_elevation")
     val borderColor =
@@ -559,6 +556,7 @@ private fun QueueSlideCard(
             else -> MaterialTheme.colorScheme.outline
         }
     val badgeNumber = slotNumber.toString().padStart(2, '0')
+    val imageBitmap = remember(thumbnail) { thumbnail?.asImageBitmap() }
 
     Surface(
         modifier =
@@ -573,13 +571,13 @@ private fun QueueSlideCard(
                     scaleY = scale
                 }.pointerInput(slide.id) {
                     detectDragGesturesAfterLongPress(
-                        onDragStart = { onDragStart() },
+                        onDragStart = { latestOnDragStart() },
                         onDrag = { change, dragAmount ->
                             change.consume()
-                            onDragDelta(dragAmount.x, dragAmount.y)
+                            latestOnDragDelta(dragAmount.x, dragAmount.y)
                         },
-                        onDragEnd = { onDragEnd() },
-                        onDragCancel = { onDragEnd() },
+                        onDragEnd = { latestOnDragEnd() },
+                        onDragCancel = { latestOnDragEnd() },
                     )
                 },
         shape = RoundedCornerShape(16.dp),
@@ -615,9 +613,9 @@ private fun QueueSlideCard(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (thumbnail != null) {
+                    if (imageBitmap != null) {
                         Image(
-                            bitmap = thumbnail.asImageBitmap(),
+                            bitmap = imageBitmap,
                             contentDescription = slide.label,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),

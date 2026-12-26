@@ -392,8 +392,9 @@ private fun SwipeableProjectRow(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         thumbs.take(5).forEach { bmp ->
+                            val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                             Image(
-                                bitmap = bmp.asImageBitmap(),
+                                bitmap = imageBitmap,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier =

@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,9 +23,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,9 +85,9 @@ fun ColorPickerDialog(
             AndroidColor.colorToHSV(parsed, hsv)
             hsv
         }
-    var hue by remember { mutableFloatStateOf(initialHsv[0]) }
-    var sat by remember { mutableFloatStateOf(initialHsv[1]) }
-    var value by remember { mutableFloatStateOf(initialHsv[2].coerceAtLeast(0.2f)) }
+    var hue by remember(initialHex) { mutableFloatStateOf(initialHsv[0]) }
+    var sat by remember(initialHex) { mutableFloatStateOf(initialHsv[1]) }
+    var value by remember(initialHex) { mutableFloatStateOf(initialHsv[2]) }
 
     val pickedHex =
         remember(hue, sat, value) {
@@ -95,6 +98,12 @@ fun ColorPickerDialog(
         remember(pickedHex) {
             renderDitheredColorSwatch(pickedHex, sizePx = 28)
         }
+    val ditheredImageBitmap = remember(ditheredSwatchBitmap) { ditheredSwatchBitmap.asImageBitmap() }
+    DisposableEffect(ditheredSwatchBitmap) {
+        onDispose {
+            if (!ditheredSwatchBitmap.isRecycled) ditheredSwatchBitmap.recycle()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -195,7 +204,7 @@ fun ColorPickerDialog(
                                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp)),
                         )
                         Image(
-                            bitmap = ditheredSwatchBitmap.asImageBitmap(),
+                            bitmap = ditheredImageBitmap,
                             contentDescription = "Dithered E-Ink preview",
                             contentScale = ContentScale.Crop,
                             filterQuality = FilterQuality.None,
@@ -236,19 +245,35 @@ private fun ColorWheel(
     onChange: (Float, Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val latestOnChange by rememberUpdatedState(onChange)
+
+    fun updateFromOffset(
+        offset: Offset,
+        width: Int,
+        height: Int,
+    ) {
+        val center = Offset(width / 2f, height / 2f)
+        val radius = (minOf(width, height) / 2f).coerceAtLeast(1f)
+        val dx = offset.x - center.x
+        val dy = offset.y - center.y
+        val dist = hypot(dx, dy).coerceAtMost(radius)
+        val angle = ((atan2(dy, dx) * 180.0 / PI) + 360.0) % 360.0
+        latestOnChange(angle.toFloat(), (dist / radius).coerceIn(0f, 1f))
+    }
+
     Canvas(
         modifier =
-            modifier.pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val radius = minOf(size.width, size.height) / 2f
-                    val dx = offset.x - center.x
-                    val dy = offset.y - center.y
-                    val dist = hypot(dx, dy).coerceAtMost(radius)
-                    val angle = ((atan2(dy, dx) * 180.0 / PI) + 360.0) % 360.0
-                    onChange(angle.toFloat(), (dist / radius).coerceIn(0f, 1f))
-                }
-            },
+            modifier
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        updateFromOffset(offset, size.width, size.height)
+                    }
+                }.pointerInput(Unit) {
+                    detectDragGestures { change, _ ->
+                        change.consume()
+                        updateFromOffset(change.position, size.width, size.height)
+                    }
+                },
     ) {
         val center = Offset(size.width / 2f, size.height / 2f)
         val radius = minOf(size.width, size.height) / 2f

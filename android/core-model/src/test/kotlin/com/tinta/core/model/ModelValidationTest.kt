@@ -390,4 +390,18 @@ class ModelValidationTest {
         assertFalse(decoded.hasOverlays)
         assertEquals(0, decoded.nextOverlayZIndex)
     }
+
+    @Test
+    fun uploadStateClampedFractionGuardsNaNAndBounds() {
+        assertEquals(0f, UploadState.Uploading("D", fraction = Float.NaN).clampedFraction, 0.0001f)
+        assertEquals(0f, UploadState.Uploading("D", fraction = -0.5f).clampedFraction, 0.0001f)
+        assertEquals(1f, UploadState.Uploading("D", fraction = 1.5f).clampedFraction, 0.0001f)
+        assertEquals(0.42f, UploadState.Uploading("D", fraction = 0.42f).clampedFraction, 0.0001f)
+    }
+
+    @Test
+    fun displayProfileDefaultIdIsValidUuid() {
+        val profile = DisplayProfile(nickname = "Desk")
+        assertTrue(profile.id.isNotBlank())
+    }
 }

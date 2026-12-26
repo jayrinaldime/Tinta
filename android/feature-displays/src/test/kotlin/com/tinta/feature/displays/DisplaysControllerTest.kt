@@ -100,4 +100,32 @@ class DisplaysControllerTest {
         assertNull(controller.uiState.value.statusMessage)
         assertNull(controller.uiState.value.errorMessage)
     }
+
+    @Test
+    fun saveConnectedDisplayDeduplicatesCaseInsensitiveMacAndRemoveClearsActiveStatus() {
+        val store = DisplayProfileStore(tempFolder.newFolder("tinta-mac"))
+        val controller = DisplaysController(store)
+
+        val first =
+            controller.saveConnectedDisplay(
+                device = DiscoveredBleDevice(address = "aa:bb:cc:dd:45:28", name = "inkcard-A0-6", rssi = -55),
+                nickname = "Desk",
+            )
+        val reconnected =
+            controller.saveConnectedDisplay(
+                device = DiscoveredBleDevice(address = "AA:BB:CC:DD:45:28", name = "inkcard-A0-6", rssi = -50),
+                nickname = null,
+            )
+        assertEquals(first.id, reconnected.id)
+        assertEquals(1, controller.uiState.value.savedDisplays.size)
+        assertTrue(controller.uiState.value.isConnected)
+
+        controller.removeDisplay(first.id)
+        assertFalse(controller.uiState.value.isConnected)
+        assertNull(controller.uiState.value.statusMessage)
+        assertTrue(
+            controller.uiState.value.savedDisplays
+                .isEmpty(),
+        )
+    }
 }

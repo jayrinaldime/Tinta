@@ -106,7 +106,7 @@ fun ShapeOverlayControls(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var activePickerTarget by remember { mutableStateOf<ShapeColorTarget?>(null) }
+    var activePickerTarget by remember(layer.id) { mutableStateOf<ShapeColorTarget?>(null) }
 
     val fillColor =
         layer.fillColorHex

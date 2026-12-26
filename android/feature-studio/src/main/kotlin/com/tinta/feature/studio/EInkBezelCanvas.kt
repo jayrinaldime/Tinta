@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -137,9 +138,11 @@ fun EInkBezelCanvas(
     var livePanX by remember { mutableFloatStateOf(0f) }
     var livePanY by remember { mutableFloatStateOf(0f) }
     var isGesturing by remember { mutableStateOf(false) }
+    var gestureCommitNonce by remember { mutableIntStateOf(0) }
 
-    // Reset live preview transform as soon as the freshly rendered bitmap arrives after lift.
-    LaunchedEffect(previewBitmap) {
+    // Reset live preview transform as soon as the freshly rendered bitmap arrives after lift
+    // (or after a clamped no-op gesture commits).
+    LaunchedEffect(previewBitmap, gestureCommitNonce) {
         if (!isGesturing) {
             liveScale = 1f
             livePanX = 0f
@@ -198,27 +201,31 @@ fun EInkBezelCanvas(
                                             var accZoom = 1f
                                             var accPanX = 0f
                                             var accPanY = 0f
-                                            do {
-                                                val event = awaitPointerEvent()
-                                                val zoomChange = event.calculateZoom()
-                                                val panChange = event.calculatePan()
-                                                if (zoomChange != 1f || panChange != Offset.Zero) {
-                                                    accZoom = (accZoom * zoomChange).coerceIn(0.25f, 4f)
-                                                    accPanX += panChange.x
-                                                    accPanY += panChange.y
-                                                    liveScale = accZoom
-                                                    livePanX = accPanX
-                                                    livePanY = accPanY
-                                                    event.changes.forEach { it.consume() }
-                                                }
-                                            } while (event.changes.any { it.pressed })
-                                            isGesturing = false
+                                            try {
+                                                do {
+                                                    val event = awaitPointerEvent()
+                                                    val zoomChange = event.calculateZoom()
+                                                    val panChange = event.calculatePan()
+                                                    if (zoomChange != 1f || panChange != Offset.Zero) {
+                                                        accZoom = (accZoom * zoomChange).coerceIn(0.25f, 4f)
+                                                        accPanX += panChange.x
+                                                        accPanY += panChange.y
+                                                        liveScale = accZoom
+                                                        livePanX = accPanX
+                                                        livePanY = accPanY
+                                                        event.changes.forEach { it.consume() }
+                                                    }
+                                                } while (event.changes.any { it.pressed })
+                                            } finally {
+                                                isGesturing = false
+                                            }
                                             if (accZoom != 1f || accPanX != 0f || accPanY != 0f) {
                                                 latestOnTransformDelta(
                                                     accZoom,
                                                     accPanX / size.width.coerceAtLeast(1),
                                                     accPanY / size.height.coerceAtLeast(1),
                                                 )
+                                                gestureCommitNonce++
                                             }
                                         }
                                     }.pointerInput(Unit) {
@@ -259,6 +266,10 @@ fun EInkBezelCanvas(
                 val canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
                 val canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
+                val bgImageBitmap = remember(backgroundOnlyBitmap) { backgroundOnlyBitmap?.asImageBitmap() }
+                val textOverlayImageBitmap = remember(textOverlayBitmap) { textOverlayBitmap?.asImageBitmap() }
+                val previewImageBitmap = remember(previewBitmap) { previewBitmap?.asImageBitmap() }
+
                 if (!hasSlide) {
                     EmptyStudioPrompt(
                         onPickPhoto = onPickPhoto,
@@ -266,10 +277,10 @@ fun EInkBezelCanvas(
                         onStartGradient = onStartGradient,
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else if (isGesturing && backgroundOnlyBitmap != null && textOverlayBitmap != null) {
+                } else if (isGesturing && bgImageBitmap != null && textOverlayImageBitmap != null) {
                     // Decoupled gesture mode: ONLY the photo layer transforms; text stays pinned.
                     Image(
-                        bitmap = backgroundOnlyBitmap.asImageBitmap(),
+                        bitmap = bgImageBitmap,
                         contentDescription = "E-Ink photo background",
                         contentScale = ContentScale.FillBounds,
                         modifier =
@@ -283,14 +294,14 @@ fun EInkBezelCanvas(
                                 },
                     )
                     Image(
-                        bitmap = textOverlayBitmap.asImageBitmap(),
+                        bitmap = textOverlayImageBitmap,
                         contentDescription = null,
                         contentScale = ContentScale.FillBounds,
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else if (previewBitmap != null) {
+                } else if (previewImageBitmap != null) {
                     Image(
-                        bitmap = previewBitmap.asImageBitmap(),
+                        bitmap = previewImageBitmap,
                         contentDescription = "E-Ink preview",
                         contentScale = ContentScale.FillBounds,
                         modifier =
@@ -314,11 +325,13 @@ fun EInkBezelCanvas(
                 // Interactive foreground overlay selection boxes & drag/pinch/rotate handles in zIndex order
                 if (hasSlide) {
                     val orderedOverlays =
-                        buildList {
-                            shapeLayers.forEach { add(CanvasOverlay.Shape(it)) }
-                            imageLayers.forEach { add(CanvasOverlay.Image(it)) }
-                            textLayers.forEach { add(CanvasOverlay.Text(it)) }
-                        }.sortedBy { it.zIndex }
+                        remember(shapeLayers, imageLayers, textLayers) {
+                            buildList {
+                                shapeLayers.forEach { add(CanvasOverlay.Shape(it)) }
+                                imageLayers.forEach { add(CanvasOverlay.Image(it)) }
+                                textLayers.forEach { add(CanvasOverlay.Text(it)) }
+                            }.sortedBy { it.zIndex }
+                        }
 
                     orderedOverlays.forEach { overlay ->
                         when (overlay) {
@@ -502,10 +515,9 @@ private fun UnselectedTextHitTarget(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val latestRotationDeg by rememberUpdatedState(layer.rotationDeg)
     val (boxWpx, boxHpx) =
-        remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx) {
-            measureTextLayerBoundsPx(context, layer, canvasWidthPx)
+        remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx, canvasHeightPx) {
+            measureTextLayerBoundsPx(context, layer, canvasWidthPx, canvasHeightPx)
         }
     val padXpx = with(density) { 10.dp.toPx() }
     val padYpx = with(density) { 6.dp.toPx() }
@@ -540,9 +552,12 @@ private fun SelectedTextOverlayHandle(
     val context = LocalContext.current
     val density = LocalDensity.current
     val latestRotationDeg by rememberUpdatedState(layer.rotationDeg)
+    val latestOnMove by rememberUpdatedState(onMove)
+    val latestOnScale by rememberUpdatedState(onScale)
+    val latestOnRotateDelta by rememberUpdatedState(onRotateDelta)
     val (boxWpx, boxHpx) =
-        remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx) {
-            measureTextLayerBoundsPx(context, layer, canvasWidthPx)
+        remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx, canvasHeightPx) {
+            measureTextLayerBoundsPx(context, layer, canvasWidthPx, canvasHeightPx)
         }
     val padXpx = with(density) { 10.dp.toPx() }
     val padYpx = with(density) { 6.dp.toPx() }
@@ -561,14 +576,17 @@ private fun SelectedTextOverlayHandle(
                     width = with(density) { totalWpx.toDp() },
                     height = with(density) { totalHpx.toDp() },
                 ).rotate(layer.rotationDeg)
-                .pointerInput(layer.id) {
-                    detectTransformGestures { _, pan, zoom, _ ->
+                .pointerInput(layer.id, canvasWidthPx, canvasHeightPx) {
+                    detectTransformGestures { _, pan, zoom, rotation ->
                         if (pan.x != 0f || pan.y != 0f) {
                             val (canvasDx, canvasDy) = localPanToCanvasDelta(pan, latestRotationDeg)
-                            onMove(canvasDx / canvasWidthPx, canvasDy / canvasHeightPx)
+                            latestOnMove(canvasDx / canvasWidthPx, canvasDy / canvasHeightPx)
                         }
                         if (zoom != 1f) {
-                            onScale(zoom)
+                            latestOnScale(zoom)
+                        }
+                        if (rotation != 0f) {
+                            latestOnRotateDelta(rotation)
                         }
                     }
                 },
@@ -602,7 +620,7 @@ private fun SelectedTextOverlayHandle(
                     .pointerInput(layer.id) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
-                            onRotateDelta(dragAmount.x * 0.65f)
+                            latestOnRotateDelta(dragAmount.x * 0.65f)
                         }
                     },
             contentAlignment = Alignment.Center,
@@ -636,6 +654,9 @@ private fun OverlayInteractiveBounds(
 ) {
     val density = LocalDensity.current
     val latestRotationDeg by rememberUpdatedState(rotationDeg)
+    val latestOnMove by rememberUpdatedState(onMove)
+    val latestOnScale by rememberUpdatedState(onScale)
+    val latestOnRotateDelta by rememberUpdatedState(onRotateDelta)
     val padPx = with(density) { 6.dp.toPx() }
     val totalWpx = boxWidthPx + padPx * 2f
     val totalHpx = boxHeightPx + padPx * 2f
@@ -670,14 +691,17 @@ private fun OverlayInteractiveBounds(
                     width = with(density) { totalWpx.toDp() },
                     height = with(density) { totalHpx.toDp() },
                 ).rotate(rotationDeg)
-                .pointerInput(overlayId) {
-                    detectTransformGestures { _, pan, zoom, _ ->
+                .pointerInput(overlayId, canvasWidthPx, canvasHeightPx) {
+                    detectTransformGestures { _, pan, zoom, rotation ->
                         if (pan.x != 0f || pan.y != 0f) {
                             val (canvasDx, canvasDy) = localPanToCanvasDelta(pan, latestRotationDeg)
-                            onMove(canvasDx / canvasWidthPx, canvasDy / canvasHeightPx)
+                            latestOnMove(canvasDx / canvasWidthPx, canvasDy / canvasHeightPx)
                         }
                         if (zoom != 1f) {
-                            onScale(zoom)
+                            latestOnScale(zoom)
+                        }
+                        if (rotation != 0f) {
+                            latestOnRotateDelta(rotation)
                         }
                     }
                 },
@@ -702,7 +726,7 @@ private fun OverlayInteractiveBounds(
                     .pointerInput(overlayId) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
-                            onRotateDelta(dragAmount.x * 0.65f)
+                            latestOnRotateDelta(dragAmount.x * 0.65f)
                         }
                     },
             contentAlignment = Alignment.Center,
@@ -743,9 +767,10 @@ private fun measureTextLayerBoundsPx(
     context: android.content.Context,
     layer: TextLayer,
     canvasWidthPx: Float,
+    canvasHeightPx: Float,
 ): Pair<Float, Float> {
     val text = layer.text.ifEmpty { "TEXT" }
-    val scaleFactor = canvasWidthPx / EInkPalette.DEFAULT_WIDTH.toFloat()
+    val scaleFactor = min(canvasWidthPx, canvasHeightPx) / EInkPalette.DEFAULT_WIDTH.toFloat()
     val textSizePx = layer.sizeSp * 2.1f * scaleFactor
     val maxTextWidth = (canvasWidthPx * 0.9f).toInt().coerceAtLeast(32)
     val typeface = EInkFonts.androidTypeface(context, layer.font)

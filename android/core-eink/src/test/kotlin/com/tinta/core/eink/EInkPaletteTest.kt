@@ -66,4 +66,14 @@ class EInkPaletteTest {
         assertEquals(0xFF1651A6.toInt(), EInkPalette.mapHexToNearestPigment("0022EE", simulatePhysical = true))
         assertEquals(0xFFFFFF00.toInt(), EInkPalette.mapHexToNearestPigment("#FFFF22", simulatePhysical = false))
     }
+
+    @Test
+    fun `malformed and signed hex strings safely fall back to white`() {
+        val whiteSrgb = 0xFFFFFFFF.toInt()
+        assertEquals(whiteSrgb, EInkPalette.mapHexToNearestPigment("#GGGGGG", simulatePhysical = false))
+        assertEquals(whiteSrgb, EInkPalette.mapHexToNearestPigment("#XYZ", simulatePhysical = false))
+        assertEquals(whiteSrgb, EInkPalette.mapHexToNearestPigment("#-F0000", simulatePhysical = false))
+        assertEquals(whiteSrgb, EInkPalette.mapHexToNearestPigment("#+00000", simulatePhysical = false))
+        assertArrayEquals(intArrayOf(255, 255, 255), EInkPalette.parseHexToRgb("#-F0000"))
+    }
 }

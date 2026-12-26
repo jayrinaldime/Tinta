@@ -138,4 +138,22 @@ class SlideshowViewModelTest {
         assertEquals("1h", SwitchIntervalPresets.formatDurationShort(3_600))
         assertEquals("18h 12m 15s", SwitchIntervalPresets.formatDurationShort(MAX_SWITCH_INTERVAL_SEC))
     }
+
+    @Test
+    fun `deleting slide in unnamed draft mode cleans up draft files`() {
+        val repo = ProjectRepository(tempFolder.newFolder("projects-draft-del"))
+        val draft =
+            com.tinta.core.storage
+                .DraftManager(tempFolder.newFolder("draft-del"), repo)
+        val slide = SlideItem(id = "draft-1", label = "Draft", sourceWidth = 552, sourceHeight = 768)
+        draft.saveDraftSlide(slide)
+
+        val vm = SlideshowViewModel(projectRepository = repo, draftManager = draft)
+        vm.refreshFromStorage(null)
+        assertEquals(1, vm.uiState.value.totalCount)
+
+        vm.deleteSlide("draft-1")
+        assertEquals(0, vm.uiState.value.totalCount)
+        assertFalse(draft.hasUnsavedUnnamedWork())
+    }
 }

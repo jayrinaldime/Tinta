@@ -54,6 +54,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,8 +90,27 @@ fun DisplaysBottomSheet(
     onDeleteDisplay: (displayId: String) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var renameTarget by remember { mutableStateOf<DisplayProfile?>(null) }
-    var deleteTarget by remember { mutableStateOf<DisplayProfile?>(null) }
+    var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    val allKnownDisplays =
+        remember(uiState.savedDisplays, uiState.activeDisplay) {
+            buildList {
+                addAll(uiState.savedDisplays)
+                uiState.activeDisplay?.let { active ->
+                    if (none { it.id == active.id }) add(active)
+                }
+            }
+        }
+    val renameTarget = allKnownDisplays.firstOrNull { it.id == renameTargetId }
+    val deleteTarget = allKnownDisplays.firstOrNull { it.id == deleteTargetId }
+    val unsavedNearby =
+        remember(uiState.savedDisplays, uiState.discoveredDevices) {
+            val savedAddresses =
+                uiState.savedDisplays
+                    .mapNotNull { it.bleAddress?.uppercase() }
+                    .toSet()
+            uiState.discoveredDevices.filterNot { it.address.uppercase() in savedAddresses }
+        }
     // Consume leftover upward scroll/fling so ModalBottomSheet never bounces/wiggles
     // continuously when the user swipes up past the end of the sheet content.
     val stopUpwardBounce =
@@ -135,7 +156,10 @@ fun DisplaysBottomSheet(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
-                        TextButton(onClick = onStartScan) {
+                        TextButton(
+                            onClick = onStartScan,
+                            enabled = !uiState.isScanning && !uiState.isConnecting,
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = null,
@@ -200,7 +224,7 @@ fun DisplaysBottomSheet(
                             onSelect = {},
                             onSendColorTestCard = onSendColorTestCard,
                             onClearDisplay = onClearDisplay,
-                            onRenameClick = { renameTarget = activeOutsideSaved },
+                            onRenameClick = { renameTargetId = activeOutsideSaved.id },
                         )
                     }
                 }
@@ -231,10 +255,11 @@ fun DisplaysBottomSheet(
                     items(uiState.savedDisplays, key = { "saved_${it.id}" }) { saved ->
                         val isActive = saved.id == uiState.activeDisplay?.id
                         val titleText = saved.displayIdentity().primaryTitle
+                        val latestSavedId by rememberUpdatedState(saved.id)
                         val dismissState = rememberSwipeToDismissBoxState()
                         LaunchedEffect(dismissState.currentValue) {
                             if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
-                                deleteTarget = saved
+                                deleteTargetId = latestSavedId
                                 dismissState.snapTo(SwipeToDismissBoxValue.Settled)
                             }
                         }
@@ -269,20 +294,13 @@ fun DisplaysBottomSheet(
                                 onSelect = { onSelectSavedDisplay(saved) },
                                 onSendColorTestCard = onSendColorTestCard,
                                 onClearDisplay = onClearDisplay,
-                                onRenameClick = { renameTarget = saved },
+                                onRenameClick = { renameTargetId = saved.id },
                             )
                         }
                     }
                 }
 
                 // Nearby displays list (exclude already-saved displays)
-                val savedAddresses =
-                    uiState.savedDisplays
-                        .mapNotNull { it.bleAddress?.uppercase() }
-                        .toSet()
-                val unsavedNearby =
-                    uiState.discoveredDevices.filterNot { it.address.uppercase() in savedAddresses }
-
                 if (unsavedNearby.isNotEmpty() || uiState.isScanning) {
                     item(key = "nearby_header") {
                         Text(
@@ -318,9 +336,9 @@ fun DisplaysBottomSheet(
         RenameDisplayDialog(
             initialName = if (identity.hasCustomLabel) identity.primaryTitle else "",
             macAddressHint = target.bleAddress,
-            onDismiss = { renameTarget = null },
+            onDismiss = { renameTargetId = null },
             onConfirm = { newName ->
-                renameTarget = null
+                renameTargetId = null
                 onRenameDisplay(target.id, newName)
             },
         )
@@ -329,13 +347,13 @@ fun DisplaysBottomSheet(
     deleteTarget?.let { target ->
         val label = target.displayIdentity().primaryTitle
         AlertDialog(
-            onDismissRequest = { deleteTarget = null },
+            onDismissRequest = { deleteTargetId = null },
             title = { Text("Remove display?") },
             text = { Text("Remove \"$label\" from your saved displays?") },
             confirmButton = {
                 Button(
                     onClick = {
-                        deleteTarget = null
+                        deleteTargetId = null
                         onDeleteDisplay(target.id)
                     },
                     colors =
@@ -348,7 +366,7 @@ fun DisplaysBottomSheet(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
+                TextButton(onClick = { deleteTargetId = null }) {
                     Text("Cancel")
                 }
             },
@@ -363,7 +381,7 @@ private fun RenameDisplayDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
-    var text by remember(initialName) { mutableStateOf(initialName) }
+    var text by rememberSaveable(initialName) { mutableStateOf(initialName) }
     val trimmed = text.trim()
 
     AlertDialog(

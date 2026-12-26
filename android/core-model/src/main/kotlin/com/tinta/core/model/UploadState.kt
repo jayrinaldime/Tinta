@@ -21,7 +21,7 @@ sealed interface UploadState {
         val fraction: Float = 0f,
     ) : UploadState {
         val clampedFraction: Float
-            get() = fraction.coerceIn(0f, 1f)
+            get() = if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
     }
 
     data class Refreshing(

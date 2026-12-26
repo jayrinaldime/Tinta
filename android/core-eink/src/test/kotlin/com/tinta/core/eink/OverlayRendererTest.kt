@@ -177,4 +177,60 @@ class OverlayRendererTest {
         )
         assertEquals(red, buf2[40 * w + 40])
     }
+
+    @Test
+    fun `off-canvas shapes do not smear pixels onto canvas edges`() {
+        val w = 40
+        val h = 40
+        val white = 0xFFFFFFFF.toInt()
+        val buf = IntArray(w * h) { white }
+        val offscreen =
+            ShapeLayer(
+                type = ShapeType.RECTANGLE,
+                x = -2f,
+                y = -2f,
+                widthNorm = 0.2f,
+                heightNorm = 0.2f,
+                fillColorHex = "#FF0000",
+            )
+        OverlayRenderer.drawShapeLayer(buf, w, h, offscreen, simulatePhysical = false)
+        assertEquals(white, buf[0])
+    }
+
+    @Test
+    fun `thin arrow renders full arrowhead without bounding box clipping`() {
+        val w = 552
+        val h = 552
+        val white = 0xFFFFFFFF.toInt()
+        val red = 0xFFFF0000.toInt()
+        val buf = IntArray(w * h) { white }
+        val thinArrow =
+            ShapeLayer(
+                type = ShapeType.ARROW,
+                x = 0.5f,
+                y = 0.5f,
+                widthNorm = 0.6f,
+                heightNorm = 0.005f,
+                strokeColorHex = "#FF0000",
+                strokeWidthDp = 1f,
+            )
+        OverlayRenderer.drawShapeLayer(buf, w, h, thinArrow, simulatePhysical = false)
+        // Arrowhead extends ~7px above and below center y=276 near the right tip
+        val redAboveCenter = (269..272).any { y -> (425..445).any { x -> buf[y * w + x] == red } }
+        val redBelowCenter = (280..283).any { y -> (425..445).any { x -> buf[y * w + x] == red } }
+        assertTrue(redAboveCenter)
+        assertTrue(redBelowCenter)
+    }
+
+    @Test
+    fun `minimum size test card preserves clean top black border and supports all letters`() {
+        val w = 120
+        val h = 160
+        val buf = TestCardGenerator.generateArgb(w, h, label = "JMQSVZ")
+        val black = 0xFF000000.toInt()
+        // Entire top row y=0 must remain solid black border (no negative-y text smear)
+        for (x in 0 until w) {
+            assertEquals("Top border pixel at x=$x", black, buf[x])
+        }
+    }
 }

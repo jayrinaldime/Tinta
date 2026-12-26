@@ -23,7 +23,7 @@ object TestCardGenerator {
         label: String = "TINTA",
     ): IntArray {
         require(width >= 120 && height >= 160) { "Test card dimensions too small: ${width}x$height" }
-        val buf = IntArray(width * height) { COLOR_WHITE }
+        val buf = IntArray(width * height).apply { fill(COLOR_WHITE) }
 
         // Outer black border (thickness 6 scaled proportionally for smaller canvases)
         val border = (minOf(width, height) / 92).coerceIn(2, 6)
@@ -32,6 +32,7 @@ object TestCardGenerator {
         // Header bar
         val pad = (width * 12) / 552
         val headerBottom = (height * 92) / 768
+        val headerScale = (width / 138).coerceIn(2, 4)
         fillRect(buf, width, height, pad, pad, width - 1 - pad, headerBottom, COLOR_BLACK)
         drawText(
             buf = buf,
@@ -39,8 +40,8 @@ object TestCardGenerator {
             height = height,
             text = "TOP - ${label.uppercase()}",
             x = pad + (width * 16) / 552,
-            y = pad + ((headerBottom - pad) - 7 * 4) / 2,
-            scale = (width / 138).coerceIn(2, 4),
+            y = pad + ((headerBottom - pad) - 7 * headerScale) / 2,
+            scale = headerScale,
             color = COLOR_WHITE,
         )
 
@@ -82,7 +83,7 @@ object TestCardGenerator {
 
         // Footer LEFT (red), dims (black on white), RIGHT (blue)
         val footY0 = (topY + bars.size * (barH + gap) + (height * 8) / 768).coerceAtMost(height - 20)
-        val footY1 = height - 1 - barX0
+        val footY1 = (height - 1 - (height * 24) / 768).coerceAtLeast(footY0)
         val leftX1 = (width * 190) / 552
         val rightX0 = width - 1 - leftX1
         val footScale = (width / 184).coerceIn(1, 3)
@@ -112,6 +113,7 @@ object TestCardGenerator {
         y1: Int,
         color: Int,
     ) {
+        if (x0 > x1 || y0 > y1 || x1 < 0 || y1 < 0 || x0 >= width || y0 >= height) return
         val sx = x0.coerceIn(0, width - 1)
         val ex = x1.coerceIn(0, width - 1)
         val sy = y0.coerceIn(0, height - 1)
@@ -160,7 +162,7 @@ object TestCardGenerator {
                     if (((bits ushr (4 - col)) and 1) != 0) {
                         val px0 = cursorX + col * scale
                         val py0 = y + row * scale
-                        if (px0 < width && py0 < height) {
+                        if (px0 < width && py0 < height && px0 + scale > 0 && py0 + scale > 0) {
                             fillRect(buf, width, height, px0, py0, px0 + scale - 1, py0 + scale - 1, color)
                         }
                     }
@@ -194,16 +196,22 @@ object TestCardGenerator {
             'G' to intArrayOf(0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F),
             'H' to intArrayOf(0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
             'I' to intArrayOf(0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
+            'J' to intArrayOf(0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C),
             'K' to intArrayOf(0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
             'L' to intArrayOf(0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
+            'M' to intArrayOf(0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
             'N' to intArrayOf(0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11),
             'O' to intArrayOf(0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
             'P' to intArrayOf(0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
+            'Q' to intArrayOf(0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
             'R' to intArrayOf(0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
+            'S' to intArrayOf(0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E),
             'T' to intArrayOf(0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
             'U' to intArrayOf(0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+            'V' to intArrayOf(0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
             'W' to intArrayOf(0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A),
             'X' to intArrayOf(0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
             'Y' to intArrayOf(0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
+            'Z' to intArrayOf(0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
         )
 }

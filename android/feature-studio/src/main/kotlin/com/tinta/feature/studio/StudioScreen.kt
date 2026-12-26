@@ -99,6 +99,11 @@ fun StudioScreen(
     onBrightnessChange: (Float) -> Unit,
     onContrastChange: (Float) -> Unit,
     onSaturationChange: (Float) -> Unit,
+    onResetTune: () -> Unit = {
+        onBrightnessChange(1f)
+        onContrastChange(1f)
+        onSaturationChange(1f)
+    },
     onAddTextLayer: () -> Unit,
     onSelectTextLayer: (String?) -> Unit,
     onToggleOrientation: () -> Unit = {},
@@ -218,11 +223,7 @@ fun StudioScreen(
                         onBrightnessChange = onBrightnessChange,
                         onContrastChange = onContrastChange,
                         onSaturationChange = onSaturationChange,
-                        onResetTune = {
-                            onBrightnessChange(1f)
-                            onContrastChange(1f)
-                            onSaturationChange(1f)
-                        },
+                        onResetTune = onResetTune,
                         onClose = onToggleTuneExpanded,
                     )
                 }
