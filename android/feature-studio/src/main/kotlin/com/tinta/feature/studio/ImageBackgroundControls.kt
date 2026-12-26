@@ -85,8 +85,8 @@ fun ImageBackgroundControls(
     modifier: Modifier = Modifier,
 ) {
     val activeBg = slide.effectiveBackground
-    var showSolidPicker by remember { mutableStateOf(false) }
-    var editingGradientStopIndex by remember { mutableStateOf<Int?>(null) }
+    var showSolidPicker by remember(slide.id) { mutableStateOf(false) }
+    var editingGradientStopIndex by remember(slide.id) { mutableStateOf<Int?>(null) }
 
     Column(
         modifier =
@@ -158,6 +158,11 @@ fun ImageBackgroundControls(
                             onSelectBackground(currentGrad)
                         },
                         label = { Text("Gradient", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = onPickPhoto,
+                        label = { Text("Photo", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                     )
                 }
             }

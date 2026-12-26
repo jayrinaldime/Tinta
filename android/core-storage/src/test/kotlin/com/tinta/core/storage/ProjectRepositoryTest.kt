@@ -351,4 +351,59 @@ class ProjectRepositoryTest {
         assertTrue(repo.deleteSlide(project.id, slide2.id))
         assertFalse(sharedFile.exists())
     }
+
+    @Test
+    fun `path traversal segments are rejected by ProjectRepository`() {
+        val repo = ProjectRepository(tempFolder.newFolder("projects-traversal"))
+        val badIds = listOf("", " ", "..", ".", "../escape", "a/b", "a\\b")
+        badIds.forEach { bad ->
+            var threw = false
+            try {
+                repo.projectDir(bad)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected IllegalArgumentException for '$bad'", threw)
+        }
+    }
+
+    @Test
+    fun `deleteDraftSlide removes slide json and clears unsaved draft status`() {
+        val repo = ProjectRepository(tempFolder.newFolder("projects-del"))
+        val draft = DraftManager(tempFolder.newFolder("draft-del"), repo)
+        val slide = SlideItem(label = "Temp", sourceWidth = 552, sourceHeight = 768)
+        draft.saveDraftSlide(slide)
+        File(draft.slidesDir(), slide.sourceFile).writeBytes(byteArrayOf(1, 2, 3))
+        File(draft.slidesDir(), slide.thumbFile).writeBytes(byteArrayOf(4, 5, 6))
+        assertTrue(draft.hasUnsavedUnnamedWork())
+
+        assertTrue(draft.deleteDraftSlide(slide.id))
+        assertFalse(File(draft.slidesDir(), "${slide.id}.json").exists())
+        assertFalse(File(draft.slidesDir(), slide.sourceFile).exists())
+        assertFalse(File(draft.slidesDir(), slide.thumbFile).exists())
+        assertFalse(draft.hasUnsavedUnnamedWork())
+    }
+
+    @Test
+    fun `promoteDraftToProject preserves landscape orientation and clears draft`() {
+        val repo = ProjectRepository(tempFolder.newFolder("projects-promo"))
+        val draft = DraftManager(tempFolder.newFolder("draft-promo"), repo)
+        val slide =
+            SlideItem(
+                label = "Wide",
+                sourceWidth = 768,
+                sourceHeight = 552,
+                orientation = com.tinta.core.model.ProjectOrientation.LANDSCAPE_CW,
+            )
+        draft.saveDraftSlide(slide)
+
+        val promoted =
+            draft.promoteDraftToProject(
+                name = "Landscape Draft",
+                orientation = com.tinta.core.model.ProjectOrientation.LANDSCAPE_CW,
+            )
+        assertEquals(com.tinta.core.model.ProjectOrientation.LANDSCAPE_CW, promoted.metadata.orientation)
+        assertEquals(1, promoted.slides.size)
+        assertFalse(draft.hasUnsavedUnnamedWork())
+    }
 }

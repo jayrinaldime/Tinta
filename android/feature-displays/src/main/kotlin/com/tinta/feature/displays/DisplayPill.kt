@@ -1,9 +1,9 @@
 package com.tinta.feature.displays
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +24,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,47 +54,73 @@ fun DisplayPill(
             activeDisplay?.bleAddress != null -> MaterialTheme.colorScheme.secondary
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier =
-            modifier
-                .clip(RoundedCornerShape(50))
-                .background(MaterialTheme.colorScheme.surface)
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(50))
-                .clickable(onClick = onClick)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-    ) {
-        Box(contentAlignment = Alignment.TopEnd) {
-            MiniatureEInkIcon(modifier = Modifier.size(width = 16.dp, height = 21.dp))
-            Box(
-                modifier =
-                    Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                        .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape),
-            )
+    val title = activeDisplay?.displayIdentity()?.pillTitle ?: "No Display"
+    val battery = activeDisplay?.lastBatteryPercent
+    val statusText =
+        when {
+            isConnected -> "Connected"
+            activeDisplay?.bleAddress != null -> "Saved display"
+            else -> "Offline profile"
+        }
+    val accessibilityLabel =
+        buildString {
+            append(title)
+            append(", ")
+            append(statusText)
+            if (battery != null) {
+                append(", battery ")
+                append(battery)
+                append(" percent")
+            }
         }
 
-        Text(
-            text = activeDisplay?.displayIdentity()?.pillTitle ?: "No Display",
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier =
+            modifier
+                .minimumInteractiveComponentSize()
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = accessibilityLabel
+                },
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+        ) {
+            Box(contentAlignment = Alignment.TopEnd) {
+                MiniatureEInkIcon(modifier = Modifier.size(width = 16.dp, height = 21.dp))
+                Box(
+                    modifier =
+                        Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                            .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                )
+            }
 
-        val battery = activeDisplay?.lastBatteryPercent
-        if (battery != null) {
             Text(
-                text = "$battery%",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
+                text = title,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+
+            if (battery != null) {
+                Text(
+                    text = "$battery%",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }

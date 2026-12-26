@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,12 +38,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,13 +90,18 @@ fun FullscreenSlideshowViewer(
     val safeInitial = initialIndex.coerceIn(0, slides.lastIndex)
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { slides.size })
     val scope = rememberCoroutineScope()
-    var isAutoPlaying by remember { mutableStateOf(false) }
+    var isAutoPlaying by rememberSaveable { mutableStateOf(false) }
     val fullResBitmaps = remember { mutableStateMapOf<String, Bitmap>() }
+    val latestOnRenderSlide by rememberUpdatedState(onRenderSlide)
+
+    DisposableEffect(Unit) {
+        onDispose { fullResBitmaps.clear() }
+    }
 
     // Render the active slide and its immediate neighbors at full E-Ink resolution so
     // Full Screen matches Studio Canvas 1:1 while keeping swipe transitions smooth.
-    LaunchedEffect(pagerState.currentPage, slides, onRenderSlide) {
-        val renderer = onRenderSlide ?: return@LaunchedEffect
+    LaunchedEffect(pagerState.currentPage, slides) {
+        val renderer = latestOnRenderSlide ?: return@LaunchedEffect
         val activePage = pagerState.currentPage
         val targetPages =
             listOf(activePage, activePage + 1, activePage - 1)
@@ -123,14 +130,13 @@ fun FullscreenSlideshowViewer(
         }
     }
 
-    // Automatically advance while Auto-Play is active; cleanly cancelled on pause or dismiss.
-    LaunchedEffect(isAutoPlaying, slides.size) {
+    // Automatically advance while Auto-Play is active; keyed on settledPage so animateScrollToPage
+    // is never cancelled mid-scroll when currentPage flips at the 50% threshold.
+    LaunchedEffect(isAutoPlaying, pagerState.settledPage, slides.size) {
         if (!isAutoPlaying || slides.size <= 1) return@LaunchedEffect
-        while (true) {
-            delay(AUTO_PLAY_PREVIEW_MS)
-            val nextPage = (pagerState.currentPage + 1) % slides.size
-            pagerState.animateScrollToPage(nextPage)
-        }
+        delay(AUTO_PLAY_PREVIEW_MS)
+        val nextPage = (pagerState.settledPage + 1) % slides.size
+        pagerState.animateScrollToPage(nextPage)
     }
 
     val currentSlide = slides.getOrNull(pagerState.currentPage) ?: slides.first()
@@ -188,7 +194,7 @@ fun FullscreenSlideshowViewer(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit slide",
+                            contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -263,9 +269,10 @@ fun FullscreenSlideshowViewer(
                                     .background(Color(0xFFBEC4C6)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (bitmap != null) {
+                            val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
+                            if (imageBitmap != null) {
                                 Image(
-                                    bitmap = bitmap.asImageBitmap(),
+                                    bitmap = imageBitmap,
                                     contentDescription = slide.label,
                                     contentScale =
                                         if (fullResBitmap != null) {
@@ -314,10 +321,6 @@ fun FullscreenSlideshowViewer(
                                     } else {
                                         MaterialTheme.colorScheme.outline
                                     },
-                                ).border(
-                                    width = 0.5.dp,
-                                    color = Color.Transparent,
-                                    shape = CircleShape,
                                 ),
                     )
                 }

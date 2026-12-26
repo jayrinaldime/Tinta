@@ -32,6 +32,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+private val PRESET_ROW_1 =
+    listOf(
+        "30s" to 30,
+        "5m" to 300,
+        "30m" to 1_800,
+    )
+
+private val PRESET_ROW_2 =
+    listOf(
+        "1h" to 3_600,
+        "2h" to 7_200,
+    )
+
 /**
  * **Switch Every** card with a 3 × 2 chip grid (`30s`, `5m`, `30m`, `1h`, `2h`, `Custom`)
  * and inline Custom H/M/S inputs clamped to `30s..18h 12m 15s` (`65,535s`).
@@ -49,12 +62,15 @@ fun SwitchEveryPicker(
     var hoursText by remember { mutableStateOf(h.toString()) }
     var minutesText by remember { mutableStateOf(m.toString()) }
     var secondsText by remember { mutableStateOf(s.toString()) }
+    var lastEmittedInterval by remember { mutableStateOf<Int?>(null) }
 
-    LaunchedEffect(intervalSec) {
-        val (nh, nm, ns) = SwitchIntervalPresets.splitHms(intervalSec)
-        if (hoursText.toIntOrNull() != nh) hoursText = nh.toString()
-        if (minutesText.toIntOrNull() != nm) minutesText = nm.toString()
-        if (secondsText.toIntOrNull() != ns) secondsText = ns.toString()
+    LaunchedEffect(intervalSec, isCustomSelected) {
+        if (!isCustomSelected || lastEmittedInterval != intervalSec) {
+            val (nh, nm, ns) = SwitchIntervalPresets.splitHms(intervalSec)
+            hoursText = nh.toString()
+            minutesText = nm.toString()
+            secondsText = ns.toString()
+        }
     }
 
     Card(
@@ -85,23 +101,11 @@ fun SwitchEveryPicker(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            val row1 =
-                listOf(
-                    "30s" to 30,
-                    "5m" to 300,
-                    "30m" to 1_800,
-                )
-            val row2 =
-                listOf(
-                    "1h" to 3_600,
-                    "2h" to 7_200,
-                )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                row1.forEach { (label, sec) ->
+                PRESET_ROW_1.forEach { (label, sec) ->
                     IntervalChip(
                         label = label,
                         selected = !isCustomSelected && intervalSec == sec,
@@ -117,7 +121,7 @@ fun SwitchEveryPicker(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                row2.forEach { (label, sec) ->
+                PRESET_ROW_2.forEach { (label, sec) ->
                     IntervalChip(
                         label = label,
                         selected = !isCustomSelected && intervalSec == sec,
@@ -145,11 +149,11 @@ fun SwitchEveryPicker(
                             onValueChange = { raw ->
                                 val digits = raw.filter { it.isDigit() }.take(2)
                                 hoursText = digits
-                                onCustomHmsChange(
-                                    digits.toIntOrNull() ?: 0,
-                                    minutesText.toIntOrNull() ?: 0,
-                                    secondsText.toIntOrNull() ?: 0,
-                                )
+                                val nh = digits.toIntOrNull() ?: 0
+                                val nm = minutesText.toIntOrNull() ?: 0
+                                val ns = secondsText.toIntOrNull() ?: 0
+                                lastEmittedInterval = SwitchIntervalPresets.combineHmsClamped(nh, nm, ns)
+                                onCustomHmsChange(nh, nm, ns)
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -159,11 +163,11 @@ fun SwitchEveryPicker(
                             onValueChange = { raw ->
                                 val digits = raw.filter { it.isDigit() }.take(2)
                                 minutesText = digits
-                                onCustomHmsChange(
-                                    hoursText.toIntOrNull() ?: 0,
-                                    digits.toIntOrNull() ?: 0,
-                                    secondsText.toIntOrNull() ?: 0,
-                                )
+                                val nh = hoursText.toIntOrNull() ?: 0
+                                val nm = digits.toIntOrNull() ?: 0
+                                val ns = secondsText.toIntOrNull() ?: 0
+                                lastEmittedInterval = SwitchIntervalPresets.combineHmsClamped(nh, nm, ns)
+                                onCustomHmsChange(nh, nm, ns)
                             },
                             modifier = Modifier.weight(1f),
                         )
@@ -173,11 +177,11 @@ fun SwitchEveryPicker(
                             onValueChange = { raw ->
                                 val digits = raw.filter { it.isDigit() }.take(2)
                                 secondsText = digits
-                                onCustomHmsChange(
-                                    hoursText.toIntOrNull() ?: 0,
-                                    minutesText.toIntOrNull() ?: 0,
-                                    digits.toIntOrNull() ?: 0,
-                                )
+                                val nh = hoursText.toIntOrNull() ?: 0
+                                val nm = minutesText.toIntOrNull() ?: 0
+                                val ns = digits.toIntOrNull() ?: 0
+                                lastEmittedInterval = SwitchIntervalPresets.combineHmsClamped(nh, nm, ns)
+                                onCustomHmsChange(nh, nm, ns)
                             },
                             modifier = Modifier.weight(1f),
                         )

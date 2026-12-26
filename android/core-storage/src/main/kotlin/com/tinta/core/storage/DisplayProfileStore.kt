@@ -16,6 +16,14 @@ private data class DisplayRegistry(
 )
 
 /**
+ * Atomic snapshot of all saved display profiles and the resolved active display.
+ */
+data class DisplayStoreSnapshot(
+    val displays: List<DisplayProfile>,
+    val activeDisplay: DisplayProfile?,
+)
+
+/**
  * Pure filesystem JSON store for remembered E-Ink displays backed by `<rootDir>/displays.json`.
  */
 class DisplayProfileStore(
@@ -33,6 +41,18 @@ class DisplayProfileStore(
     fun hasAnyDisplay(): Boolean =
         synchronized(lock) {
             readRegistry().displays.isNotEmpty()
+        }
+
+    /**
+     * Returns all saved displays and the resolved active display in a single disk read.
+     */
+    fun readSnapshot(): DisplayStoreSnapshot =
+        synchronized(lock) {
+            val registry = readRegistry()
+            val active =
+                registry.displays.firstOrNull { it.id == registry.activeDisplayId }
+                    ?: registry.displays.firstOrNull()
+            DisplayStoreSnapshot(displays = registry.displays, activeDisplay = active)
         }
 
     /**
@@ -86,9 +106,12 @@ class DisplayProfileStore(
                 } else {
                     registry.displays + profile
                 }
+            val hasValidActive =
+                registry.activeDisplayId != null &&
+                    updatedList.any { it.id == registry.activeDisplayId }
             val nextActiveId =
                 when {
-                    registry.activeDisplayId != null -> registry.activeDisplayId
+                    hasValidActive -> registry.activeDisplayId
                     setActiveIfFirst -> profile.id
                     else -> null
                 }
@@ -193,13 +216,23 @@ class DisplayProfileStore(
     }
 
     private fun readRegistry(): DisplayRegistry {
+        if (!file.isFile) return DisplayRegistry()
         val raw = fileStore.readTextOrNull(file) ?: return DisplayRegistry()
         return try {
             json.decodeFromString(DisplayRegistry.serializer(), raw)
         } catch (_: SerializationException) {
+            preserveCorruptRegistryBackup()
             DisplayRegistry()
         } catch (_: IllegalArgumentException) {
+            preserveCorruptRegistryBackup()
             DisplayRegistry()
+        }
+    }
+
+    private fun preserveCorruptRegistryBackup() {
+        runCatching {
+            val backup = File(file.parentFile, "$DISPLAYS_FILE_NAME.corrupt")
+            file.copyTo(backup, overwrite = true)
         }
     }
 

@@ -33,11 +33,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +49,7 @@ import com.tinta.core.model.TargetDeviceSpec
 import com.tinta.core.model.UploadState
 import com.tinta.feature.slideshow.SwitchIntervalPresets
 import kotlinx.coroutines.delay
+import tinta.jayrinaldi.me.ui.theme.TintaColors
 
 /**
  * Resolves whether [activeDisplay] is ready to accept an upload for [projectSpec], returning a
@@ -158,8 +159,8 @@ fun ReviewAndUploadSheet(
             ) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFFE8E6DF),
-                    border = BorderStroke(1.dp, Color(0xFFD0CEC6)),
+                    color = TintaColors.WarmPaperBezel,
+                    border = BorderStroke(1.dp, TintaColors.WarmHairline),
                     modifier =
                         Modifier
                             .width(if (orientation.isLandscape) 96.dp else 72.dp)
@@ -170,12 +171,13 @@ fun ReviewAndUploadSheet(
                             Modifier
                                 .padding(6.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xFFBEC4C6)),
+                                .background(TintaColors.InkWhite),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (previewBitmap != null) {
+                        val previewImage = remember(previewBitmap) { previewBitmap?.asImageBitmap() }
+                        if (previewImage != null) {
                             Image(
-                                bitmap = previewBitmap.asImageBitmap(),
+                                bitmap = previewImage,
                                 contentDescription = "Upload preview",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),

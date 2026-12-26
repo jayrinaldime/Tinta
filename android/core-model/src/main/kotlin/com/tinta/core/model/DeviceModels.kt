@@ -62,7 +62,7 @@ fun lastThreeMacOctets(bleAddress: String): String {
 /**
  * Formats MAC-first display identity labels from a BLE address, model name, and optional custom
  * local label. When [customLabel] is blank or matches the raw [modelName] or [bleAddress],
- * defaults to the full MAC address as [DisplayIdentity.primaryTitle], [modelName] as
+ * defaults to the full MAC address as [DisplayIdentity.primaryTitle], an empty
  * [DisplayIdentity.secondarySubtitle], and the last 3 MAC octets as [DisplayIdentity.pillTitle].
  */
 fun formatDiscoveredDeviceIdentity(
@@ -100,7 +100,7 @@ fun formatDiscoveredDeviceIdentity(
  */
 @Serializable
 data class DisplayProfile(
-    val id: String,
+    val id: String = newEntityId(),
     val bleAddress: String? = null,
     val nickname: String,
     val spec: TargetDeviceSpec = TargetDeviceSpec(),

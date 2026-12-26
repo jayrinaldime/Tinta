@@ -1,6 +1,7 @@
 package com.tinta.feature.studio
 
 import com.tinta.core.model.CanvasBackground
+import com.tinta.core.model.DitherAlgorithm
 import com.tinta.core.model.GradientDirection
 import com.tinta.core.model.ProcessingPreset
 import com.tinta.core.model.ProjectOrientation
@@ -560,5 +561,43 @@ class StudioViewModelTest {
             assertEquals(ProcessingPreset.PHOTO_CALIBRATED, replaced.adjustments.preset)
             assertEquals(listOf(text.id), replaced.textLayers.map { it.id })
             assertEquals(listOf(shape.id), replaced.shapeLayers.map { it.id })
+        }
+
+    @Test
+    fun startWithGradientEnablesDitheringAndResetTuneRestoresPresetDefaults() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val vm = StudioViewModel(repo, drafts)
+
+            val gradSlide = vm.startWithBackground(CanvasBackground.Gradient())
+            assertEquals(DitherAlgorithm.FLOYD_STEINBERG, gradSlide.adjustments.dither)
+
+            vm.selectPreset(ProcessingPreset.PHOTO_CALIBRATED)
+            vm.updateBrightness(0.8f)
+            vm.updateContrast(1.5f)
+            vm.updateSaturation(0.3f)
+            vm.resetTune()
+            val adj = requireNotNull(vm.uiState.value.slide).adjustments
+            assertEquals(ProcessingPreset.PHOTO_CALIBRATED.brightness, adj.brightness, 0.001f)
+            assertEquals(ProcessingPreset.PHOTO_CALIBRATED.contrast, adj.contrast, 0.001f)
+            assertEquals(ProcessingPreset.PHOTO_CALIBRATED.saturation, adj.saturation, 0.001f)
+        }
+
+    @Test
+    fun applyTransformDeltaPersistsFramingAndScalesExistingPan() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val project = repo.createProject("Trip")
+            val vm = StudioViewModel(repo, drafts)
+            vm.setActiveProjectId(project.id)
+            vm.startWithNewPhoto("Photo", 1000, 1000)
+
+            vm.applyTransformDelta(scaleFactor = 1f, panDx = 0.2f, panDy = -0.1f)
+            vm.applyTransformDelta(scaleFactor = 2f, panDx = 0f, panDy = 0f)
+
+            val persisted = requireNotNull(repo.loadProject(project.id)).slides.single()
+            assertEquals(2f, persisted.transform.scale, 0.001f)
+            assertEquals(0.4f, persisted.transform.offsetX, 0.001f)
+            assertEquals(-0.2f, persisted.transform.offsetY, 0.001f)
         }
 }

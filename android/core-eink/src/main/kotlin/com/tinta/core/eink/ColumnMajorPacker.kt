@@ -18,6 +18,9 @@ object ColumnMajorPacker {
     /**
      * Rotates row-major logical palette [indices] into the physical portrait buffer layout
      * required by the hardware panel (`552 × 768`).
+     *
+     * Note: for [ProjectOrientation.PORTRAIT] with an exact-sized input array, returns [indices]
+     * directly without copying; callers should treat the returned array as read-only.
      */
     fun rotateForPhysicalBuffer(
         indices: IntArray,
@@ -25,12 +28,16 @@ object ColumnMajorPacker {
         physicalHeight: Int = EInkPalette.DEFAULT_HEIGHT,
         orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     ): IntArray {
+        require(physicalWidth > 0 && physicalHeight > 0) {
+            "Dimensions must be positive: ${physicalWidth}x$physicalHeight"
+        }
         val logicalWidth = orientation.logicalWidth(physicalWidth, physicalHeight)
         val logicalHeight = orientation.logicalHeight(physicalWidth, physicalHeight)
-        val expectedPixels = logicalWidth * logicalHeight
-        require(indices.size >= expectedPixels) {
-            "Expected at least $expectedPixels indices for ${logicalWidth}x$logicalHeight, got ${indices.size}"
+        val expectedPixelsLong = logicalWidth.toLong() * logicalHeight.toLong()
+        require(expectedPixelsLong <= Int.MAX_VALUE && indices.size.toLong() >= expectedPixelsLong) {
+            "Expected at least $expectedPixelsLong indices for ${logicalWidth}x$logicalHeight, got ${indices.size}"
         }
+        val expectedPixels = expectedPixelsLong.toInt()
         if (orientation == ProjectOrientation.PORTRAIT) {
             return if (indices.size == expectedPixels) indices else indices.copyOf(expectedPixels)
         }
@@ -97,12 +104,13 @@ object ColumnMajorPacker {
     ): ByteArray {
         require(width > 0 && height > 0) { "Dimensions must be positive: ${width}x$height" }
         require(height % 2 == 0) { "Height must be even for 2-pixel vertical nibble packing: $height" }
-        val expectedPixels = width * height
-        require(indices.size >= expectedPixels) {
-            "Expected at least $expectedPixels indices for ${width}x$height, got ${indices.size}"
+        val expectedPixelsLong = width.toLong() * height.toLong()
+        require(expectedPixelsLong <= Int.MAX_VALUE && indices.size.toLong() >= expectedPixelsLong) {
+            "Expected at least $expectedPixelsLong indices for ${width}x$height, got ${indices.size}"
         }
+        val expectedPixels = expectedPixelsLong.toInt()
 
-        val out = ByteArray((expectedPixels + 1) / 2)
+        val out = ByteArray(expectedPixels / 2)
         var pos = 0
         for (x in 0 until width) {
             var y = 0

@@ -198,7 +198,7 @@ enum class TextBoxStyle { OUTLINE, PILL, PLAIN }
         └── slides/
             ├── <slide-uuid>.json        # SlideItem (transform, adjustments, textLayers[])
             ├── <slide-uuid>.jpg         # Copied original image (max 2048px long edge)
-            └── <slide-uuid>.thumb.png   # Cached 276×384 dithered preview thumbnail
+            └── <slide-uuid>.thumb.png   # Cached 276px-short-edge (276×384 / 384×276) nearest-neighbor E-Ink preview thumbnail
 ```
 
 **1. `project.json` (Project Metadata & Target Device Spec — `schemaVersion: 1`):**
@@ -306,6 +306,10 @@ flowchart LR
   - `MainActivity` runs a `snapshotFlow().conflate()` fast half-res preview loop (never cancelled mid-frame) followed by a `140ms`-debounced full-resolution settle render, JSON save, and `.thumb.png` cache write (zero disk I/O during drag frames).
   - The orange selection outline and tap hit target measure the exact same `StaticLayout` parameters as `EInkPreviewRenderer.drawTextLayer` for 1:1 visual alignment.
 - **Focused Select-to-Inspect Modes:** Selecting either a text layer, the image/background canvas, or a foreground design overlay hides the top **Studio | Slideshow** tab bar and the docked Studio bottom toolbar, placing only the active element's properties and a **Done (`✓`)** button in the scrollable lower area.
+- **Non-Destructive Background Photo Replacement:** `StudioViewModel.replaceBackgroundPhoto` swaps only the underlying photo and resets `CropTransform` while preserving the slide UUID, label, orientation, slideshow position, and all text/image/shape overlays (automatically switching default `CRISP_GRAPHIC` signboard adjustments to `PHOTO_CALIBRATED`, while preserving user adjustments on existing photo slides). In `MainActivity.importSingleUriIntoStudio(uri, replaceExisting = true)`, the new photo is decoded via a temporary file (`<slide-uuid>.tmp.jpg`) before atomically replacing `<slide-uuid>.jpg` so failed decodes never corrupt the existing slide; incoming `ACTION_SEND` / `ACTION_VIEW` share intents pass `replaceExisting = false` to always open as a fresh slide.
+- **Slideshow Full-Screen & Grid Rendering Parity:**
+  - `FullscreenSlideshowViewer` accepts an `onRenderSlide` callback wired to `MainActivity.renderFullSlidePreview(...)`, rendering each slide at full display resolution (`previewScaleDivisor = 1`) through `EInkPreviewRenderer.render(...)` (reusing `renderedResult.previewBitmap` immediately if already settled in Studio). It pre-renders immediate neighbors for smooth swiping, bounds memory on large queues (`> 8` slides) by retaining a ±2 window around the active page, and uses `EInkBezelCanvas`'s exact `BoxWithConstraints` inner aspect-ratio math with `ContentScale.FillBounds`.
+  - Grid thumbnails (`<slide-uuid>.thumb.png`) are written at `276px` short edge (`276×384` / `384×276`) with nearest-neighbor scaling (`filter = false`) so 6-color dithering stays crisp, generated on Studio settle and batch photo import (`importMultipleUrisIntoSlideshow`), and auto-upgraded in `refreshQueueThumbnails` whenever a slide's cached thumbnail is missing or legacy (`< 276px`).
 - **Adaptive Launcher Icon:** Borderless VectorDrawable (`ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`) using the exact splash screen palette (`#0F1316`, `#F0ECE1`, `#DFB456`, `#C8614B`, `#678E75`, `#4A79A5`, `#3A648E`, `#1C2327`).
 - **Bundled Multilingual Fonts (`:feature-studio/res/font/`):**
   - `dela_gothic_one.ttf` (**Meme** — EN + full JP)
@@ -354,7 +358,7 @@ Every non-UI module has fast, deterministic JVM unit tests (`./gradlew testDebug
 | `:core-ble` | `InkCardProtocolTest` | Uses `FakeBleTransport` to verify full single upload (`AC 20 CA` → `AC 2F CA` retry when `01` busy → 512 × `AC 02` → `91 02 00`), slideshow upload (`AC 21 CA` → `N` slides in `mode=2` → `AC 22 CA`), rejection handling (`AC 22 CA 01`), and timeout errors. |
 | `:core-ble` | `MultiDisplayCoordinatorTest` | Uploads sequentially to 2+ displays, reports per-display progress, and reports partial failure cleanly if Display 2 disconnects. |
 | `:core-storage` | `ProjectRepositoryTest` | Atomic auto-save to temp directory, rename, duplicate (new UUIDs + copied slides), delete, unlimited slide persistence, and unnamed-draft guard state transitions (`hasUnsavedUnnamedWork()`). |
-| `:feature-studio` | `StudioViewModelTest` | Adding/moving/pinch-scaling/rotating/deleting `TextLayer`, `0°` magnetic rotation snap, undo/reset crop, and auto-save trigger only for named projects. |
+| `:feature-studio` | `StudioViewModelTest` | Adding/moving/pinch-scaling/rotating/deleting `TextLayer`, `ImageLayer`, and `ShapeLayer`, `0°` magnetic rotation snap, undo/reset crop, non-destructive background photo replacement (preserving overlays, orientation, and slide identity), and auto-save trigger only for named projects. |
 
 ---
 
