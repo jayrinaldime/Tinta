@@ -343,7 +343,7 @@ class StudioViewModelTest {
         }
 
     @Test
-    fun togglingProjectOrientationPersistsToProjectJson() =
+    fun togglingOrientationPersistsPerSlideWithoutAffectingOtherSlides() =
         runTest {
             val (repo, drafts) = createDeps()
             val project = repo.createProject("Lobby Sign")
@@ -351,17 +351,35 @@ class StudioViewModelTest {
             vm.setActiveProjectId(project.id, orientation = project.orientation)
             assertEquals(ProjectOrientation.PORTRAIT, vm.uiState.value.orientation)
 
+            val portraitSlide = vm.startWithNewPhoto("Portrait 1", 552, 768)
+            assertEquals(ProjectOrientation.PORTRAIT, portraitSlide.orientation)
+
+            val secondSlide = vm.startWithNewPhoto("Landscape 2", 768, 552)
             vm.toggleOrientation()
             assertEquals(ProjectOrientation.LANDSCAPE_CW, vm.uiState.value.orientation)
-            assertEquals(ProjectOrientation.LANDSCAPE_CW, repo.loadProject(project.id)?.metadata?.orientation)
+            assertEquals(
+                ProjectOrientation.LANDSCAPE_CW,
+                vm.uiState.value.slide
+                    ?.orientation,
+            )
 
             vm.flipLandscapeDirection()
             assertEquals(ProjectOrientation.LANDSCAPE_CCW, vm.uiState.value.orientation)
-            assertEquals(ProjectOrientation.LANDSCAPE_CCW, repo.loadProject(project.id)?.metadata?.orientation)
 
-            vm.toggleOrientation()
+            val reloadedSlides =
+                repo
+                    .loadProject(project.id)
+                    ?.slides
+                    ?.associateBy { it.id }
+                    .orEmpty()
+            assertEquals(ProjectOrientation.PORTRAIT, reloadedSlides[portraitSlide.id]?.orientation)
+            assertEquals(ProjectOrientation.LANDSCAPE_CCW, reloadedSlides[secondSlide.id]?.orientation)
+
+            vm.loadSlide(project.id, reloadedSlides[portraitSlide.id]!!)
             assertEquals(ProjectOrientation.PORTRAIT, vm.uiState.value.orientation)
-            assertEquals(ProjectOrientation.PORTRAIT, repo.loadProject(project.id)?.metadata?.orientation)
+
+            vm.loadSlide(project.id, reloadedSlides[secondSlide.id]!!)
+            assertEquals(ProjectOrientation.LANDSCAPE_CCW, vm.uiState.value.orientation)
         }
 
     @Test

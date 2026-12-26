@@ -108,11 +108,12 @@ class StudioViewModel(
         slide: SlideItem,
         orientation: ProjectOrientation = _uiState.value.orientation,
     ) {
+        val resolvedOrientation = slide.effectiveOrientation(orientation)
         _uiState.value =
             StudioUiState(
                 activeProjectId = projectId,
                 slide = slide,
-                orientation = orientation,
+                orientation = resolvedOrientation,
                 selectedTextLayerId = null,
                 selectedImageLayerId = null,
                 selectedShapeLayerId = null,
@@ -133,13 +134,20 @@ class StudioViewModel(
     }
 
     /**
-     * Sets the active project's logical [orientation] and persists `project.json` when inside
-     * a saved project.
+     * Sets the active slide's logical [orientation] (or the pending empty-canvas orientation when
+     * no slide is loaded yet) without altering other slides in the project.
      */
     fun setOrientation(orientation: ProjectOrientation) {
-        _uiState.update { it.copy(orientation = orientation) }
-        val projectId = _uiState.value.activeProjectId ?: return
-        projectRepository?.updateOrientation(projectId, orientation)
+        var updatedSlide: SlideItem? = null
+        _uiState.update { state ->
+            val nextSlide = state.slide?.copy(orientation = orientation)
+            updatedSlide = nextSlide
+            state.copy(
+                slide = nextSlide,
+                orientation = orientation,
+            )
+        }
+        updatedSlide?.let { persist(it) }
     }
 
     /**
@@ -188,6 +196,7 @@ class StudioViewModel(
                 adjustments = ImageAdjustments(),
                 textLayers = emptyList(),
                 background = CanvasBackground.Photo,
+                orientation = _uiState.value.orientation,
             )
         _uiState.update {
             it.copy(
@@ -233,6 +242,7 @@ class StudioViewModel(
                     ),
                 textLayers = emptyList(),
                 background = sanitizedBg,
+                orientation = _uiState.value.orientation,
             )
         _uiState.update {
             it.copy(
