@@ -187,6 +187,7 @@ fun FullscreenSlideshowViewer(
                 pageSpacing = 20.dp,
             ) { page ->
                 val slide = slides[page]
+                val slideOrientation = slide.effectiveOrientation(orientation)
                 val bitmap = thumbnails[slide.id]
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -199,8 +200,8 @@ fun FullscreenSlideshowViewer(
                         border = BorderStroke(1.dp, Color(0xFFD0CEC6)),
                         modifier =
                             Modifier
-                                .fillMaxWidth(if (orientation.isLandscape) 0.98f else 0.92f)
-                                .aspectRatio(orientation.aspectRatio()),
+                                .fillMaxWidth(if (slideOrientation.isLandscape) 0.98f else 0.92f)
+                                .aspectRatio(slideOrientation.aspectRatio()),
                     ) {
                         Box(
                             modifier =
