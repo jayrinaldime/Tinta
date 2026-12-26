@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -26,7 +25,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,7 +59,7 @@ private enum class ShapeColorTarget {
 }
 
 /**
- * Focused properties panel shown when a foreground [ImageLayer] overlay is selected.
+ * Compact single-row properties dock shown when a foreground [ImageLayer] overlay is selected.
  */
 @Composable
 fun ImageOverlayControls(
@@ -80,71 +78,21 @@ fun ImageOverlayControls(
                 .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surface)
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-                .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         OverlayPanelHeader(
-            title = "Image Overlay",
+            title = "Image",
+            onReset = onReset,
+            onSendBackward = onSendBackward,
+            onBringForward = onBringForward,
             onDelete = onDelete,
             onDone = onDone,
         )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = onSendBackward,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowDownward,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Backward", fontSize = 12.sp, maxLines = 1, softWrap = false)
-            }
-            OutlinedButton(
-                onClick = onBringForward,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowUpward,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Forward", fontSize = 12.sp, maxLines = 1, softWrap = false)
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = onReset,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.RestartAlt,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Reset", fontSize = 12.sp, maxLines = 1, softWrap = false)
-            }
-            Spacer(modifier = Modifier.weight(1f))
-        }
     }
 }
 
 /**
- * Focused properties panel shown when a foreground [ShapeLayer] is selected.
+ * Compact properties dock shown when a foreground [ShapeLayer] is selected.
  */
 @Composable
 fun ShapeOverlayControls(
@@ -176,11 +124,13 @@ fun ShapeOverlayControls(
                 .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surface)
                 .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-                .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         OverlayPanelHeader(
             title = layer.type.label,
+            onSendBackward = onSendBackward,
+            onBringForward = onBringForward,
             onDelete = onDelete,
             onDone = onDone,
         )
@@ -188,7 +138,7 @@ fun ShapeOverlayControls(
         // Color swatches: Fill (for closed shapes) + Border / Line
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!layer.type.isLineLike) {
@@ -207,9 +157,12 @@ fun ShapeOverlayControls(
             )
         }
 
-        // Border / line thickness slider
+        // Compact border / line thickness slider
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(34.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -232,39 +185,6 @@ fun ShapeOverlayControls(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.width(24.dp),
             )
-        }
-
-        // Unified z-order controls
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = onSendBackward,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowDownward,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Backward", fontSize = 12.sp, maxLines = 1, softWrap = false)
-            }
-            OutlinedButton(
-                onClick = onBringForward,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowUpward,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Forward", fontSize = 12.sp, maxLines = 1, softWrap = false)
-            }
         }
     }
 
@@ -370,6 +290,9 @@ private fun OverlayPanelHeader(
     title: String,
     onDelete: () -> Unit,
     onDone: () -> Unit,
+    onSendBackward: (() -> Unit)? = null,
+    onBringForward: (() -> Unit)? = null,
+    onReset: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -384,21 +307,61 @@ private fun OverlayPanelHeader(
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            if (onReset != null) {
+                IconButton(
+                    onClick = onReset,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = "Reset overlay",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (onSendBackward != null) {
+                IconButton(
+                    onClick = onSendBackward,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDownward,
+                        contentDescription = "Send backward",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (onBringForward != null) {
+                IconButton(
+                    onClick = onBringForward,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowUpward,
+                        contentDescription = "Bring forward",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
             IconButton(
                 onClick = onDelete,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(34.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Delete,
                     contentDescription = "Delete overlay",
                     tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp),
                 )
             }
             IconButton(
                 onClick = onDone,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(36.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Check,

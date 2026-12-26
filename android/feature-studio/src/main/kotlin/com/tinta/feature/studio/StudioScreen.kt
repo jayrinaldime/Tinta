@@ -1,6 +1,10 @@
 package com.tinta.feature.studio
 
 import android.graphics.Bitmap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -8,10 +12,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -133,6 +137,7 @@ fun StudioScreen(
     val slide = uiState.slide
     val hasSlide = slide != null
     val selectedLayer = uiState.selectedTextLayer
+    var activeTextPopup by remember(selectedLayer?.id) { mutableStateOf<TextOptionPopup?>(null) }
     val selectedImageLayer = uiState.selectedImageLayer
     val selectedShapeLayer = uiState.selectedShapeLayer
     val isEditingText = selectedLayer != null
@@ -152,16 +157,12 @@ fun StudioScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Tactile hardware bezel canvas — expands cleanly to fill the workspace in normal mode
+        // Tactile hardware bezel canvas — always takes all remaining vertical space above the dock
         Box(
             modifier =
-                if (isFocusedMode) {
-                    Modifier.fillMaxWidth()
-                } else {
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                },
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
             contentAlignment = Alignment.Center,
         ) {
             EInkBezelCanvas(
@@ -196,13 +197,64 @@ fun StudioScreen(
                 onMoveShapeLayer = onMoveShapeLayer,
                 onScaleShapeLayer = onScaleShapeLayer,
                 onRotateShapeLayer = onRotateShapeLayer,
-                modifier =
-                    when {
-                        uiState.orientation.isLandscape -> Modifier.fillMaxWidth()
-                        isFocusedMode -> Modifier.height(340.dp)
-                        else -> Modifier.fillMaxHeight()
-                    },
+                modifier = Modifier.fillMaxSize(),
             )
+
+            // Floating Tune pop-up anchored above the bottom dock — never shrinks the canvas
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isEditingBackground && uiState.isTuneExpanded,
+                enter = fadeIn() + slideInVertically { it / 3 },
+                exit = fadeOut() + slideOutVertically { it / 3 },
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 2.dp),
+            ) {
+                if (slide != null) {
+                    BackgroundTunePopupCard(
+                        brightness = slide.adjustments.brightness,
+                        contrast = slide.adjustments.contrast,
+                        saturation = slide.adjustments.saturation,
+                        onBrightnessChange = onBrightnessChange,
+                        onContrastChange = onContrastChange,
+                        onSaturationChange = onSaturationChange,
+                        onResetTune = {
+                            onBrightnessChange(1f)
+                            onContrastChange(1f)
+                            onSaturationChange(1f)
+                        },
+                        onClose = onToggleTuneExpanded,
+                    )
+                }
+            }
+            // Floating Font / Style picker pop-up anchored above the compact Text dock
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isEditingText && activeTextPopup != null,
+                enter = fadeIn() + slideInVertically { it / 3 },
+                exit = fadeOut() + slideOutVertically { it / 3 },
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 2.dp),
+            ) {
+                val popup = activeTextPopup
+                if (selectedLayer != null && popup != null) {
+                    TextOptionPopupCard(
+                        popup = popup,
+                        selectedFont = selectedLayer.font,
+                        selectedStyle = selectedLayer.style,
+                        onSelectFont = { font ->
+                            onFontChange(selectedLayer.id, font)
+                            activeTextPopup = null
+                        },
+                        onSelectStyle = { style ->
+                            onStyleChange(selectedLayer.id, style)
+                            activeTextPopup = null
+                        },
+                        onClose = { activeTextPopup = null },
+                    )
+                }
+            }
         }
 
         if (isFocusedMode) {
@@ -210,16 +262,18 @@ fun StudioScreen(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .weight(1f)
+                        .heightIn(max = 260.dp)
                         .verticalScroll(rememberScrollState()),
             ) {
                 when {
                     isEditingText -> {
                         TextOverlayControls(
                             layer = selectedLayer,
+                            activePopup = activeTextPopup,
+                            onTogglePopup = { target ->
+                                activeTextPopup = if (activeTextPopup == target) null else target
+                            },
                             onTextChange = { onTextChange(selectedLayer.id, it) },
-                            onFontChange = { onFontChange(selectedLayer.id, it) },
-                            onStyleChange = { onStyleChange(selectedLayer.id, it) },
                             onColorChange = { onColorChange(selectedLayer.id, it) },
                             onPillColorChange = { onPillColorChange(selectedLayer.id, it) },
                             onOutlineColorChange = { onOutlineColorChange(selectedLayer.id, it) },
@@ -270,9 +324,6 @@ fun StudioScreen(
                             onResetTransform = onResetTransform,
                             onSelectPreset = onSelectPreset,
                             onToggleTuneExpanded = onToggleTuneExpanded,
-                            onBrightnessChange = onBrightnessChange,
-                            onContrastChange = onContrastChange,
-                            onSaturationChange = onSaturationChange,
                         )
                     }
                 }

@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -152,232 +151,248 @@ fun EInkBezelCanvas(
     val logicalHeight = orientation.logicalHeight(EInkPalette.DEFAULT_WIDTH, EInkPalette.DEFAULT_HEIGHT)
     val bezelStart = if (orientation == ProjectOrientation.LANDSCAPE_CCW) 20.dp else 12.dp
     val bezelEnd = if (orientation == ProjectOrientation.LANDSCAPE_CW) 20.dp else 12.dp
+    val bezelTop = 12.dp
     val bezelBottom = if (orientation.isLandscape) 12.dp else 20.dp
+    val screenAspect = logicalWidth.toFloat() / logicalHeight.toFloat()
 
-    Box(
-        modifier =
-            modifier
-                .shadow(
-                    elevation = 16.dp,
-                    shape = RoundedCornerShape(18.dp),
-                    ambientColor = BezelShadowColor,
-                    spotColor = BezelShadowColor,
-                ).clip(RoundedCornerShape(18.dp))
-                .background(BezelPaper)
-                .border(1.dp, BezelOuterBorder, RoundedCornerShape(18.dp))
-                .padding(start = bezelStart, end = bezelEnd, top = 12.dp, bottom = bezelBottom),
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
     ) {
-        BoxWithConstraints(
+        val availWidth = (maxWidth - bezelStart - bezelEnd).coerceAtLeast(1.dp)
+        val availHeight = (maxHeight - bezelTop - bezelBottom).coerceAtLeast(1.dp)
+        val (screenWidth, screenHeight) =
+            if (availWidth.value / availHeight.value > screenAspect) {
+                (availHeight * screenAspect) to availHeight
+            } else {
+                availWidth to (availWidth / screenAspect)
+            }
+
+        Box(
             modifier =
                 Modifier
-                    .aspectRatio(logicalWidth.toFloat() / logicalHeight.toFloat())
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(EmptyScreenBg)
-                    .border(1.dp, BezelInnerBorder, RoundedCornerShape(4.dp))
-                    .then(
-                        if (hasSlide && usesPhotoBackground && !hasSelectedOverlay) {
-                            Modifier
-                                .pointerInput(Unit) {
-                                    awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false)
-                                        isGesturing = true
-                                        var accZoom = 1f
-                                        var accPanX = 0f
-                                        var accPanY = 0f
-                                        do {
-                                            val event = awaitPointerEvent()
-                                            val zoomChange = event.calculateZoom()
-                                            val panChange = event.calculatePan()
-                                            if (zoomChange != 1f || panChange != Offset.Zero) {
-                                                accZoom = (accZoom * zoomChange).coerceIn(0.25f, 4f)
-                                                accPanX += panChange.x
-                                                accPanY += panChange.y
-                                                liveScale = accZoom
-                                                livePanX = accPanX
-                                                livePanY = accPanY
-                                                event.changes.forEach { it.consume() }
+                    .shadow(
+                        elevation = 16.dp,
+                        shape = RoundedCornerShape(18.dp),
+                        ambientColor = BezelShadowColor,
+                        spotColor = BezelShadowColor,
+                    ).clip(RoundedCornerShape(18.dp))
+                    .background(BezelPaper)
+                    .border(1.dp, BezelOuterBorder, RoundedCornerShape(18.dp))
+                    .padding(start = bezelStart, end = bezelEnd, top = bezelTop, bottom = bezelBottom),
+        ) {
+            BoxWithConstraints(
+                modifier =
+                    Modifier
+                        .size(width = screenWidth, height = screenHeight)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(EmptyScreenBg)
+                        .border(1.dp, BezelInnerBorder, RoundedCornerShape(4.dp))
+                        .then(
+                            if (hasSlide && usesPhotoBackground && !hasSelectedOverlay) {
+                                Modifier
+                                    .pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                            isGesturing = true
+                                            var accZoom = 1f
+                                            var accPanX = 0f
+                                            var accPanY = 0f
+                                            do {
+                                                val event = awaitPointerEvent()
+                                                val zoomChange = event.calculateZoom()
+                                                val panChange = event.calculatePan()
+                                                if (zoomChange != 1f || panChange != Offset.Zero) {
+                                                    accZoom = (accZoom * zoomChange).coerceIn(0.25f, 4f)
+                                                    accPanX += panChange.x
+                                                    accPanY += panChange.y
+                                                    liveScale = accZoom
+                                                    livePanX = accPanX
+                                                    livePanY = accPanY
+                                                    event.changes.forEach { it.consume() }
+                                                }
+                                            } while (event.changes.any { it.pressed })
+                                            isGesturing = false
+                                            if (accZoom != 1f || accPanX != 0f || accPanY != 0f) {
+                                                latestOnTransformDelta(
+                                                    accZoom,
+                                                    accPanX / size.width.coerceAtLeast(1),
+                                                    accPanY / size.height.coerceAtLeast(1),
+                                                )
                                             }
-                                        } while (event.changes.any { it.pressed })
-                                        isGesturing = false
-                                        if (accZoom != 1f || accPanX != 0f || accPanY != 0f) {
-                                            latestOnTransformDelta(
-                                                accZoom,
-                                                accPanX / size.width.coerceAtLeast(1),
-                                                accPanY / size.height.coerceAtLeast(1),
-                                            )
                                         }
+                                    }.pointerInput(Unit) {
+                                        detectTapGestures(
+                                            onDoubleTap = {
+                                                liveScale = 1f
+                                                livePanX = 0f
+                                                livePanY = 0f
+                                                latestOnDoubleTapReset()
+                                            },
+                                            onTap = {
+                                                latestOnSelectTextLayer(null)
+                                                latestOnSelectImageLayer(null)
+                                                latestOnSelectShapeLayer(null)
+                                                latestOnCanvasTap()
+                                            },
+                                        )
                                     }
-                                }.pointerInput(Unit) {
+                            } else if (hasSlide) {
+                                Modifier.pointerInput(hasSelectedOverlay, usesPhotoBackground) {
                                     detectTapGestures(
-                                        onDoubleTap = {
-                                            liveScale = 1f
-                                            livePanX = 0f
-                                            livePanY = 0f
-                                            latestOnDoubleTapReset()
-                                        },
                                         onTap = {
-                                            latestOnSelectTextLayer(null)
-                                            latestOnSelectImageLayer(null)
-                                            latestOnSelectShapeLayer(null)
-                                            latestOnCanvasTap()
+                                            if (hasSelectedOverlay) {
+                                                latestOnSelectTextLayer(null)
+                                                latestOnSelectImageLayer(null)
+                                                latestOnSelectShapeLayer(null)
+                                            } else {
+                                                latestOnCanvasTap()
+                                            }
                                         },
                                     )
                                 }
-                        } else if (hasSlide) {
-                            Modifier.pointerInput(hasSelectedOverlay, usesPhotoBackground) {
-                                detectTapGestures(
-                                    onTap = {
-                                        if (hasSelectedOverlay) {
-                                            latestOnSelectTextLayer(null)
-                                            latestOnSelectImageLayer(null)
-                                            latestOnSelectShapeLayer(null)
-                                        } else {
-                                            latestOnCanvasTap()
-                                        }
-                                    },
-                                )
-                            }
-                        } else {
-                            Modifier.clickable(onClick = onPickPhoto)
-                        },
-                    ),
-        ) {
-            val canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-            val canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-
-            if (!hasSlide) {
-                EmptyStudioPrompt(
-                    onPickPhoto = onPickPhoto,
-                    onStartSolid = onStartSolid,
-                    onStartGradient = onStartGradient,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else if (isGesturing && backgroundOnlyBitmap != null && textOverlayBitmap != null) {
-                // Decoupled gesture mode: ONLY the photo layer transforms; text stays pinned.
-                Image(
-                    bitmap = backgroundOnlyBitmap.asImageBitmap(),
-                    contentDescription = "E-Ink photo background",
-                    contentScale = ContentScale.FillBounds,
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = liveScale
-                                scaleY = liveScale
-                                translationX = livePanX
-                                translationY = livePanY
-                            },
-                )
-                Image(
-                    bitmap = textOverlayBitmap.asImageBitmap(),
-                    contentDescription = null,
-                    contentScale = ContentScale.FillBounds,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else if (previewBitmap != null) {
-                Image(
-                    bitmap = previewBitmap.asImageBitmap(),
-                    contentDescription = "E-Ink preview",
-                    contentScale = ContentScale.FillBounds,
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (usesPhotoBackground && isGesturing) {
-                                    Modifier.graphicsLayer {
-                                        scaleX = liveScale
-                                        scaleY = liveScale
-                                        translationX = livePanX
-                                        translationY = livePanY
-                                    }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                )
-            }
-
-            // Interactive foreground overlay selection boxes & drag/pinch/rotate handles in zIndex order
-            if (hasSlide) {
-                val orderedOverlays =
-                    buildList {
-                        shapeLayers.forEach { add(CanvasOverlay.Shape(it)) }
-                        imageLayers.forEach { add(CanvasOverlay.Image(it)) }
-                        textLayers.forEach { add(CanvasOverlay.Text(it)) }
-                    }.sortedBy { it.zIndex }
-
-                orderedOverlays.forEach { overlay ->
-                    when (overlay) {
-                        is CanvasOverlay.Text -> {
-                            val layer = overlay.layer
-                            if (layer.id == selectedTextLayerId) {
-                                SelectedTextOverlayHandle(
-                                    layer = layer,
-                                    canvasWidthPx = canvasWidthPx,
-                                    canvasHeightPx = canvasHeightPx,
-                                    onMove = { dx, dy -> onMoveTextLayer(layer.id, dx, dy) },
-                                    onScale = { factor -> onScaleTextLayer(layer.id, factor) },
-                                    onRotateDelta = { deg -> onRotateTextLayer(layer.id, deg) },
-                                )
                             } else {
-                                UnselectedTextHitTarget(
-                                    layer = layer,
+                                Modifier.clickable(onClick = onPickPhoto)
+                            },
+                        ),
+            ) {
+                val canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                val canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+
+                if (!hasSlide) {
+                    EmptyStudioPrompt(
+                        onPickPhoto = onPickPhoto,
+                        onStartSolid = onStartSolid,
+                        onStartGradient = onStartGradient,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (isGesturing && backgroundOnlyBitmap != null && textOverlayBitmap != null) {
+                    // Decoupled gesture mode: ONLY the photo layer transforms; text stays pinned.
+                    Image(
+                        bitmap = backgroundOnlyBitmap.asImageBitmap(),
+                        contentDescription = "E-Ink photo background",
+                        contentScale = ContentScale.FillBounds,
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = liveScale
+                                    scaleY = liveScale
+                                    translationX = livePanX
+                                    translationY = livePanY
+                                },
+                    )
+                    Image(
+                        bitmap = textOverlayBitmap.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.FillBounds,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (previewBitmap != null) {
+                    Image(
+                        bitmap = previewBitmap.asImageBitmap(),
+                        contentDescription = "E-Ink preview",
+                        contentScale = ContentScale.FillBounds,
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (usesPhotoBackground && isGesturing) {
+                                        Modifier.graphicsLayer {
+                                            scaleX = liveScale
+                                            scaleY = liveScale
+                                            translationX = livePanX
+                                            translationY = livePanY
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                    )
+                }
+
+                // Interactive foreground overlay selection boxes & drag/pinch/rotate handles in zIndex order
+                if (hasSlide) {
+                    val orderedOverlays =
+                        buildList {
+                            shapeLayers.forEach { add(CanvasOverlay.Shape(it)) }
+                            imageLayers.forEach { add(CanvasOverlay.Image(it)) }
+                            textLayers.forEach { add(CanvasOverlay.Text(it)) }
+                        }.sortedBy { it.zIndex }
+
+                    orderedOverlays.forEach { overlay ->
+                        when (overlay) {
+                            is CanvasOverlay.Text -> {
+                                val layer = overlay.layer
+                                if (layer.id == selectedTextLayerId) {
+                                    SelectedTextOverlayHandle(
+                                        layer = layer,
+                                        canvasWidthPx = canvasWidthPx,
+                                        canvasHeightPx = canvasHeightPx,
+                                        onMove = { dx, dy -> onMoveTextLayer(layer.id, dx, dy) },
+                                        onScale = { factor -> onScaleTextLayer(layer.id, factor) },
+                                        onRotateDelta = { deg -> onRotateTextLayer(layer.id, deg) },
+                                    )
+                                } else {
+                                    UnselectedTextHitTarget(
+                                        layer = layer,
+                                        canvasWidthPx = canvasWidthPx,
+                                        canvasHeightPx = canvasHeightPx,
+                                        onSelect = { onSelectTextLayer(layer.id) },
+                                    )
+                                }
+                            }
+
+                            is CanvasOverlay.Image -> {
+                                val layer = overlay.layer
+                                val bmp = overlayBitmaps[layer.assetFileName]
+                                val baseSize = min(canvasWidthPx, canvasHeightPx) * layer.scale.coerceIn(0.05f, 3f)
+                                val (boxWpx, boxHpx) =
+                                    if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                                        val longEdge = max(bmp.width, bmp.height).toFloat()
+                                        (bmp.width * baseSize / longEdge) to (bmp.height * baseSize / longEdge)
+                                    } else {
+                                        baseSize to baseSize
+                                    }
+                                OverlayInteractiveBounds(
+                                    overlayId = layer.id,
+                                    xNorm = layer.x,
+                                    yNorm = layer.y,
+                                    boxWidthPx = boxWpx.coerceAtLeast(32f),
+                                    boxHeightPx = boxHpx.coerceAtLeast(32f),
+                                    rotationDeg = layer.rotationDeg,
                                     canvasWidthPx = canvasWidthPx,
                                     canvasHeightPx = canvasHeightPx,
-                                    onSelect = { onSelectTextLayer(layer.id) },
+                                    isSelected = layer.id == selectedImageLayerId,
+                                    rotateContentDescription = "Rotate image overlay",
+                                    onSelect = { onSelectImageLayer(layer.id) },
+                                    onMove = { dx, dy -> onMoveImageLayer(layer.id, dx, dy) },
+                                    onScale = { factor -> onScaleImageLayer(layer.id, factor) },
+                                    onRotateDelta = { deg -> onRotateImageLayer(layer.id, deg) },
                                 )
                             }
-                        }
 
-                        is CanvasOverlay.Image -> {
-                            val layer = overlay.layer
-                            val bmp = overlayBitmaps[layer.assetFileName]
-                            val baseSize = min(canvasWidthPx, canvasHeightPx) * layer.scale.coerceIn(0.05f, 3f)
-                            val (boxWpx, boxHpx) =
-                                if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-                                    val longEdge = max(bmp.width, bmp.height).toFloat()
-                                    (bmp.width * baseSize / longEdge) to (bmp.height * baseSize / longEdge)
-                                } else {
-                                    baseSize to baseSize
-                                }
-                            OverlayInteractiveBounds(
-                                overlayId = layer.id,
-                                xNorm = layer.x,
-                                yNorm = layer.y,
-                                boxWidthPx = boxWpx.coerceAtLeast(32f),
-                                boxHeightPx = boxHpx.coerceAtLeast(32f),
-                                rotationDeg = layer.rotationDeg,
-                                canvasWidthPx = canvasWidthPx,
-                                canvasHeightPx = canvasHeightPx,
-                                isSelected = layer.id == selectedImageLayerId,
-                                rotateContentDescription = "Rotate image overlay",
-                                onSelect = { onSelectImageLayer(layer.id) },
-                                onMove = { dx, dy -> onMoveImageLayer(layer.id, dx, dy) },
-                                onScale = { factor -> onScaleImageLayer(layer.id, factor) },
-                                onRotateDelta = { deg -> onRotateImageLayer(layer.id, deg) },
-                            )
-                        }
-
-                        is CanvasOverlay.Shape -> {
-                            val layer = overlay.layer
-                            val boxWpx = (layer.widthNorm * canvasWidthPx).coerceAtLeast(32f)
-                            val boxHpx = (layer.heightNorm * canvasHeightPx).coerceAtLeast(32f)
-                            OverlayInteractiveBounds(
-                                overlayId = layer.id,
-                                xNorm = layer.x,
-                                yNorm = layer.y,
-                                boxWidthPx = boxWpx,
-                                boxHeightPx = boxHpx,
-                                rotationDeg = layer.rotationDeg,
-                                canvasWidthPx = canvasWidthPx,
-                                canvasHeightPx = canvasHeightPx,
-                                isSelected = layer.id == selectedShapeLayerId,
-                                rotateContentDescription = "Rotate shape",
-                                onSelect = { onSelectShapeLayer(layer.id) },
-                                onMove = { dx, dy -> onMoveShapeLayer(layer.id, dx, dy) },
-                                onScale = { factor -> onScaleShapeLayer(layer.id, factor) },
-                                onRotateDelta = { deg -> onRotateShapeLayer(layer.id, deg) },
-                            )
+                            is CanvasOverlay.Shape -> {
+                                val layer = overlay.layer
+                                val boxWpx = (layer.widthNorm * canvasWidthPx).coerceAtLeast(32f)
+                                val boxHpx = (layer.heightNorm * canvasHeightPx).coerceAtLeast(32f)
+                                OverlayInteractiveBounds(
+                                    overlayId = layer.id,
+                                    xNorm = layer.x,
+                                    yNorm = layer.y,
+                                    boxWidthPx = boxWpx,
+                                    boxHeightPx = boxHpx,
+                                    rotationDeg = layer.rotationDeg,
+                                    canvasWidthPx = canvasWidthPx,
+                                    canvasHeightPx = canvasHeightPx,
+                                    isSelected = layer.id == selectedShapeLayerId,
+                                    rotateContentDescription = "Rotate shape",
+                                    onSelect = { onSelectShapeLayer(layer.id) },
+                                    onMove = { dx, dy -> onMoveShapeLayer(layer.id, dx, dy) },
+                                    onScale = { factor -> onScaleShapeLayer(layer.id, factor) },
+                                    onRotateDelta = { deg -> onRotateShapeLayer(layer.id, deg) },
+                                )
+                            }
                         }
                     }
                 }
