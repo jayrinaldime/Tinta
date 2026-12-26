@@ -268,21 +268,31 @@ class BleUploadService : Service() {
                     )
                 }
 
-                is UploadState.Completed ->
-                    buildNotification(
-                        text = state.summary,
-                        progressPercent = 100,
-                        indeterminate = false,
-                        includeCancel = false,
-                    )
+                is UploadState.Completed -> {
+                    val statusNotification =
+                        buildNotification(
+                            text = state.summary,
+                            progressPercent = 100,
+                            indeterminate = false,
+                            includeCancel = false,
+                            autoCancel = true,
+                        )
+                    manager.notify(STATUS_NOTIFICATION_ID, statusNotification)
+                    return
+                }
 
-                is UploadState.Failed ->
-                    buildNotification(
-                        text = state.message,
-                        progressPercent = 0,
-                        indeterminate = false,
-                        includeCancel = false,
-                    )
+                is UploadState.Failed -> {
+                    val statusNotification =
+                        buildNotification(
+                            text = state.message,
+                            progressPercent = 0,
+                            indeterminate = false,
+                            includeCancel = false,
+                            autoCancel = true,
+                        )
+                    manager.notify(STATUS_NOTIFICATION_ID, statusNotification)
+                    return
+                }
             }
         manager.notify(NOTIFICATION_ID, notification)
     }
@@ -292,6 +302,7 @@ class BleUploadService : Service() {
         progressPercent: Int,
         indeterminate: Boolean,
         includeCancel: Boolean = true,
+        autoCancel: Boolean = false,
     ): Notification {
         val builder =
             Notification
@@ -301,6 +312,7 @@ class BleUploadService : Service() {
                 .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setOnlyAlertOnce(true)
                 .setOngoing(includeCancel)
+                .setAutoCancel(autoCancel)
 
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent)
@@ -351,6 +363,7 @@ class BleUploadService : Service() {
         private const val CHANNEL_ID: String = "tinta_ble_upload"
         private const val NOTIFICATION_ID: Int = 4001
         private const val REQUEST_CANCEL: Int = 4002
+        private const val STATUS_NOTIFICATION_ID: Int = 4003
 
         val diagnostics: BleDiagnosticsBuffer = BleDiagnosticsBuffer()
 

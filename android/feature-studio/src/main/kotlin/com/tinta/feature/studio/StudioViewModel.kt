@@ -30,7 +30,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 const val MIN_CROP_SCALE: Float = 0.5f
 const val MAX_CROP_SCALE: Float = 6f
@@ -761,8 +760,8 @@ class StudioViewModel(
     ) {
         updateImageLayer(layerId, debounced = true) {
             it.copy(
-                x = (it.x + dxNormalized).coerceIn(0.05f, 0.95f),
-                y = (it.y + dyNormalized).coerceIn(0.05f, 0.95f),
+                x = OverlayReducer.clampPosition(it.x + dxNormalized),
+                y = OverlayReducer.clampPosition(it.y + dyNormalized),
             )
         }
     }
@@ -781,9 +780,7 @@ class StudioViewModel(
         deltaDeg: Float,
     ) {
         updateImageLayer(layerId, debounced = true) { layer ->
-            val raw = normalizeAngle(layer.rotationDeg + deltaDeg)
-            val snapped = if (abs(raw) <= ROTATION_SNAP_THRESHOLD_DEG) 0f else raw
-            layer.copy(rotationDeg = snapped)
+            layer.copy(rotationDeg = OverlayReducer.applySnappedRotation(layer.rotationDeg, deltaDeg))
         }
     }
 
@@ -879,8 +876,8 @@ class StudioViewModel(
     ) {
         updateShapeLayer(layerId, debounced = true) {
             it.copy(
-                x = (it.x + dxNormalized).coerceIn(0.05f, 0.95f),
-                y = (it.y + dyNormalized).coerceIn(0.05f, 0.95f),
+                x = OverlayReducer.clampPosition(it.x + dxNormalized),
+                y = OverlayReducer.clampPosition(it.y + dyNormalized),
             )
         }
     }
@@ -902,9 +899,7 @@ class StudioViewModel(
         deltaDeg: Float,
     ) {
         updateShapeLayer(layerId, debounced = true) { layer ->
-            val raw = normalizeAngle(layer.rotationDeg + deltaDeg)
-            val snapped = if (abs(raw) <= ROTATION_SNAP_THRESHOLD_DEG) 0f else raw
-            layer.copy(rotationDeg = snapped)
+            layer.copy(rotationDeg = OverlayReducer.applySnappedRotation(layer.rotationDeg, deltaDeg))
         }
     }
 
@@ -974,8 +969,8 @@ class StudioViewModel(
     ) {
         updateTextLayer(layerId, debounced = true) {
             it.copy(
-                x = (it.x + dxNormalized).coerceIn(0.05f, 0.95f),
-                y = (it.y + dyNormalized).coerceIn(0.05f, 0.95f),
+                x = OverlayReducer.clampPosition(it.x + dxNormalized),
+                y = OverlayReducer.clampPosition(it.y + dyNormalized),
             )
         }
     }
@@ -998,9 +993,7 @@ class StudioViewModel(
         deltaDeg: Float,
     ) {
         updateTextLayer(layerId, debounced = true) { layer ->
-            val raw = normalizeAngle(layer.rotationDeg + deltaDeg)
-            val snapped = if (abs(raw) <= ROTATION_SNAP_THRESHOLD_DEG) 0f else raw
-            layer.copy(rotationDeg = snapped)
+            layer.copy(rotationDeg = OverlayReducer.applySnappedRotation(layer.rotationDeg, deltaDeg))
         }
     }
 
@@ -1068,11 +1061,7 @@ class StudioViewModel(
         transform: (TextLayer) -> TextLayer,
     ) {
         updateSlide(debounced = debounced) { current ->
-            val index = current.textLayers.indexOfFirst { it.id == layerId }
-            if (index < 0) return@updateSlide current
-            val updatedLayers = current.textLayers.toMutableList()
-            updatedLayers[index] = transform(updatedLayers[index])
-            current.copy(textLayers = updatedLayers)
+            OverlayReducer.updateTextLayer(current, layerId, transform)
         }
     }
 
@@ -1082,11 +1071,7 @@ class StudioViewModel(
         transform: (ImageLayer) -> ImageLayer,
     ) {
         updateSlide(debounced = debounced) { current ->
-            val index = current.imageLayers.indexOfFirst { it.id == layerId }
-            if (index < 0) return@updateSlide current
-            val updatedLayers = current.imageLayers.toMutableList()
-            updatedLayers[index] = transform(updatedLayers[index])
-            current.copy(imageLayers = updatedLayers)
+            OverlayReducer.updateImageLayer(current, layerId, transform)
         }
     }
 
@@ -1096,11 +1081,7 @@ class StudioViewModel(
         transform: (ShapeLayer) -> ShapeLayer,
     ) {
         updateSlide(debounced = debounced) { current ->
-            val index = current.shapeLayers.indexOfFirst { it.id == layerId }
-            if (index < 0) return@updateSlide current
-            val updatedLayers = current.shapeLayers.toMutableList()
-            updatedLayers[index] = transform(updatedLayers[index])
-            current.copy(shapeLayers = updatedLayers)
+            OverlayReducer.updateShapeLayer(current, layerId, transform)
         }
     }
 
@@ -1109,20 +1090,7 @@ class StudioViewModel(
         delta: Int,
     ) {
         updateSlide { current ->
-            val ordered = current.orderedOverlays().toMutableList()
-            val index = ordered.indexOfFirst { it.id == overlayId }
-            if (index < 0) return@updateSlide current
-            val targetIndex = (index + delta).coerceIn(0, ordered.lastIndex)
-            if (targetIndex == index) return@updateSlide current
-            val moved = ordered.removeAt(index)
-            ordered.add(targetIndex, moved)
-
-            val newZById = ordered.mapIndexed { z, item -> item.id to z }.toMap()
-            current.copy(
-                textLayers = current.textLayers.map { it.copy(zIndex = newZById[it.id] ?: it.zIndex) },
-                imageLayers = current.imageLayers.map { it.copy(zIndex = newZById[it.id] ?: it.zIndex) },
-                shapeLayers = current.shapeLayers.map { it.copy(zIndex = newZById[it.id] ?: it.zIndex) },
-            )
+            OverlayReducer.reorderOverlay(current, overlayId, delta)
         }
     }
 
@@ -1200,12 +1168,5 @@ class StudioViewModel(
             is CanvasBackground.Solid -> background.colorHex.uppercase() !in exactPrimaries
             is CanvasBackground.Gradient -> true
         }
-    }
-
-    private fun normalizeAngle(angleDeg: Float): Float {
-        var normalized = angleDeg % 360f
-        if (normalized > 180f) normalized -= 360f
-        if (normalized < -180f) normalized += 360f
-        return normalized
     }
 }

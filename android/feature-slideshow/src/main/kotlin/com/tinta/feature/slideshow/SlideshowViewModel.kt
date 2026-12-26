@@ -1,6 +1,7 @@
 package com.tinta.feature.slideshow
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.tinta.core.model.DEFAULT_MAX_SLIDESHOW_SLOTS
 import com.tinta.core.model.DEFAULT_SWITCH_INTERVAL_SEC
 import com.tinta.core.model.MAX_SWITCH_INTERVAL_SEC
@@ -13,10 +14,13 @@ import com.tinta.core.model.clampSwitchInterval
 import com.tinta.core.model.newEntityId
 import com.tinta.core.storage.DraftManager
 import com.tinta.core.storage.ProjectRepository
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -101,6 +105,7 @@ object SwitchIntervalPresets {
 class SlideshowViewModel(
     private val projectRepository: ProjectRepository? = null,
     private val draftManager: DraftManager? = null,
+    private val ioDispatcher: CoroutineDispatcher? = null,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(SlideshowUiState())
     val uiState: StateFlow<SlideshowUiState> = _uiState.asStateFlow()
@@ -305,6 +310,18 @@ class SlideshowViewModel(
     }
 
     /**
+     * Suspends on [ioDispatcher] (when configured) to duplicate [slideId] without blocking the UI thread.
+     */
+    suspend fun duplicateSlideAsync(slideId: String): SlideItem? {
+        val dispatcher = ioDispatcher
+        return if (dispatcher != null) {
+            withContext(dispatcher) { duplicateSlide(slideId) }
+        } else {
+            duplicateSlide(slideId)
+        }
+    }
+
+    /**
      * Removes the slide with [slideId] from the queue and deletes its files from storage.
      */
     fun deleteSlide(slideId: String) {
@@ -330,11 +347,14 @@ class SlideshowViewModel(
         }
         if (!removed) return
         val activeProject = projectId
-        if (activeProject != null) {
-            projectRepository?.deleteSlide(activeProject, slideId)
-        } else {
-            draftManager?.deleteDraftSlide(slideId)
-            persistSlideshow()
+        val config = currentSlideshowConfig()
+        runStorageWrite {
+            if (activeProject != null) {
+                projectRepository?.deleteSlide(activeProject, slideId)
+            } else {
+                draftManager?.deleteDraftSlide(slideId)
+                draftManager?.updateDraftSlideshow(config)
+            }
         }
     }
 
@@ -417,10 +437,21 @@ class SlideshowViewModel(
                 slideOrder = state.slides.map { it.id },
             )
         val projectId = state.activeProjectId
-        if (projectId != null) {
-            projectRepository?.updateSlideshow(projectId, config)
+        runStorageWrite {
+            if (projectId != null) {
+                projectRepository?.updateSlideshow(projectId, config)
+            } else {
+                draftManager?.updateDraftSlideshow(config)
+            }
+        }
+    }
+
+    private fun runStorageWrite(block: () -> Unit) {
+        val dispatcher = ioDispatcher
+        if (dispatcher == null) {
+            block()
         } else {
-            draftManager?.updateDraftSlideshow(config)
+            viewModelScope.launch(dispatcher) { block() }
         }
     }
 }

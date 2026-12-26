@@ -337,23 +337,42 @@ fun EInkBezelCanvas(
                         when (overlay) {
                             is CanvasOverlay.Text -> {
                                 val layer = overlay.layer
-                                if (layer.id == selectedTextLayerId) {
-                                    SelectedTextOverlayHandle(
-                                        layer = layer,
-                                        canvasWidthPx = canvasWidthPx,
-                                        canvasHeightPx = canvasHeightPx,
-                                        onMove = { dx, dy -> onMoveTextLayer(layer.id, dx, dy) },
-                                        onScale = { factor -> onScaleTextLayer(layer.id, factor) },
-                                        onRotateDelta = { deg -> onRotateTextLayer(layer.id, deg) },
-                                    )
-                                } else {
-                                    UnselectedTextHitTarget(
-                                        layer = layer,
-                                        canvasWidthPx = canvasWidthPx,
-                                        canvasHeightPx = canvasHeightPx,
-                                        onSelect = { onSelectTextLayer(layer.id) },
-                                    )
-                                }
+                                val context = LocalContext.current
+                                val (boxWpx, boxHpx) =
+                                    remember(
+                                        layer.text,
+                                        layer.font,
+                                        layer.sizeSp,
+                                        layer.style,
+                                        canvasWidthPx,
+                                        canvasHeightPx,
+                                    ) {
+                                        measureTextLayerBoundsPx(context, layer, canvasWidthPx, canvasHeightPx)
+                                    }
+                                OverlayInteractiveBounds(
+                                    overlayId = layer.id,
+                                    xNorm = layer.x,
+                                    yNorm = layer.y,
+                                    boxWidthPx = boxWpx,
+                                    boxHeightPx = boxHpx,
+                                    rotationDeg = layer.rotationDeg,
+                                    canvasWidthPx = canvasWidthPx,
+                                    canvasHeightPx = canvasHeightPx,
+                                    isSelected = layer.id == selectedTextLayerId,
+                                    rotateContentDescription = "Rotate text",
+                                    padXdp = 10f,
+                                    padYdp = 6f,
+                                    selectedFillColor =
+                                        if (layer.style == TextBoxStyle.PILL) {
+                                            Color.Black.copy(alpha = 0.16f)
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                    onSelect = { onSelectTextLayer(layer.id) },
+                                    onMove = { dx, dy -> onMoveTextLayer(layer.id, dx, dy) },
+                                    onScale = { factor -> onScaleTextLayer(layer.id, factor) },
+                                    onRotateDelta = { deg -> onRotateTextLayer(layer.id, deg) },
+                                )
                             }
 
                             is CanvasOverlay.Image -> {
@@ -507,135 +526,6 @@ private fun EmptyStudioPrompt(
 }
 
 @Composable
-private fun UnselectedTextHitTarget(
-    layer: TextLayer,
-    canvasWidthPx: Float,
-    canvasHeightPx: Float,
-    onSelect: () -> Unit,
-) {
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val (boxWpx, boxHpx) =
-        remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx, canvasHeightPx) {
-            measureTextLayerBoundsPx(context, layer, canvasWidthPx, canvasHeightPx)
-        }
-    val padXpx = with(density) { 10.dp.toPx() }
-    val padYpx = with(density) { 6.dp.toPx() }
-    val totalWpx = boxWpx + padXpx * 2f
-    val totalHpx = boxHpx + padYpx * 2f
-
-    Box(
-        modifier =
-            Modifier
-                .offset {
-                    IntOffset(
-                        x = (layer.x * canvasWidthPx - totalWpx / 2f).roundToInt(),
-                        y = (layer.y * canvasHeightPx - totalHpx / 2f).roundToInt(),
-                    )
-                }.size(
-                    width = with(density) { totalWpx.toDp() },
-                    height = with(density) { totalHpx.toDp() },
-                ).rotate(layer.rotationDeg)
-                .clickable(onClick = onSelect),
-    )
-}
-
-@Composable
-private fun SelectedTextOverlayHandle(
-    layer: TextLayer,
-    canvasWidthPx: Float,
-    canvasHeightPx: Float,
-    onMove: (dxNormalized: Float, dyNormalized: Float) -> Unit,
-    onScale: (scaleFactor: Float) -> Unit,
-    onRotateDelta: (deltaDeg: Float) -> Unit,
-) {
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val latestRotationDeg by rememberUpdatedState(layer.rotationDeg)
-    val latestOnMove by rememberUpdatedState(onMove)
-    val latestOnScale by rememberUpdatedState(onScale)
-    val latestOnRotateDelta by rememberUpdatedState(onRotateDelta)
-    val (boxWpx, boxHpx) =
-        remember(layer.text, layer.font, layer.sizeSp, layer.style, canvasWidthPx, canvasHeightPx) {
-            measureTextLayerBoundsPx(context, layer, canvasWidthPx, canvasHeightPx)
-        }
-    val padXpx = with(density) { 10.dp.toPx() }
-    val padYpx = with(density) { 6.dp.toPx() }
-    val totalWpx = boxWpx + padXpx * 2f
-    val totalHpx = boxHpx + padYpx * 2f
-
-    Box(
-        modifier =
-            Modifier
-                .offset {
-                    IntOffset(
-                        x = (layer.x * canvasWidthPx - totalWpx / 2f).roundToInt(),
-                        y = (layer.y * canvasHeightPx - totalHpx / 2f).roundToInt(),
-                    )
-                }.size(
-                    width = with(density) { totalWpx.toDp() },
-                    height = with(density) { totalHpx.toDp() },
-                ).rotate(layer.rotationDeg)
-                .pointerInput(layer.id, canvasWidthPx, canvasHeightPx) {
-                    detectTransformGestures { _, pan, zoom, rotation ->
-                        if (pan.x != 0f || pan.y != 0f) {
-                            val (canvasDx, canvasDy) = localPanToCanvasDelta(pan, latestRotationDeg)
-                            latestOnMove(canvasDx / canvasWidthPx, canvasDy / canvasHeightPx)
-                        }
-                        if (zoom != 1f) {
-                            latestOnScale(zoom)
-                        }
-                        if (rotation != 0f) {
-                            latestOnRotateDelta(rotation)
-                        }
-                    }
-                },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
-                    .background(
-                        if (layer.style == TextBoxStyle.PILL) {
-                            Color.Black.copy(alpha = 0.16f)
-                        } else {
-                            Color.Transparent
-                        },
-                        RoundedCornerShape(8.dp),
-                    ),
-        )
-
-        // Top-right rotate handle (drag left/right to rotate freely; snaps near 0°)
-        Box(
-            modifier =
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 12.dp, y = (-12).dp)
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
-                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                    .pointerInput(layer.id) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            latestOnRotateDelta(dragAmount.x * 0.65f)
-                        }
-                    },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.RotateRight,
-                contentDescription = "Rotate text",
-                tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
-}
-
-@Composable
 private fun OverlayInteractiveBounds(
     overlayId: String,
     xNorm: Float,
@@ -651,15 +541,19 @@ private fun OverlayInteractiveBounds(
     onMove: (dxNormalized: Float, dyNormalized: Float) -> Unit,
     onScale: (scaleFactor: Float) -> Unit,
     onRotateDelta: (deltaDeg: Float) -> Unit,
+    padXdp: Float = 6f,
+    padYdp: Float = 6f,
+    selectedFillColor: Color = Color.Transparent,
 ) {
     val density = LocalDensity.current
     val latestRotationDeg by rememberUpdatedState(rotationDeg)
     val latestOnMove by rememberUpdatedState(onMove)
     val latestOnScale by rememberUpdatedState(onScale)
     val latestOnRotateDelta by rememberUpdatedState(onRotateDelta)
-    val padPx = with(density) { 6.dp.toPx() }
-    val totalWpx = boxWidthPx + padPx * 2f
-    val totalHpx = boxHeightPx + padPx * 2f
+    val padXpx = with(density) { padXdp.dp.toPx() }
+    val padYpx = with(density) { padYdp.dp.toPx() }
+    val totalWpx = boxWidthPx + padXpx * 2f
+    val totalHpx = boxHeightPx + padYpx * 2f
 
     if (!isSelected) {
         Box(
@@ -711,14 +605,15 @@ private fun OverlayInteractiveBounds(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)),
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
+                    .background(selectedFillColor, RoundedCornerShape(8.dp)),
         )
 
         Box(
             modifier =
                 Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = 12.dp, y = (-12).dp)
+                    .offset(x = 6.dp, y = (-6).dp)
                     .size(28.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary)
@@ -745,7 +640,7 @@ private fun OverlayInteractiveBounds(
  * Converts a drag delta captured inside a `.rotate(rotationDeg)` modifier back into unrotated
  * canvas space so dragging right always moves the overlay right on screen.
  */
-private fun localPanToCanvasDelta(
+internal fun localPanToCanvasDelta(
     pan: Offset,
     rotationDeg: Float,
 ): Pair<Float, Float> {
