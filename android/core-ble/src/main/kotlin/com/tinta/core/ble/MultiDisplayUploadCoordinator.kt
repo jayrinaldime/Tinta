@@ -39,6 +39,10 @@ sealed interface UploadPayload {
 
         override fun hashCode(): Int = whitePackedBytes.contentHashCode()
     }
+
+    data class PlayStoredSlideshow(
+        val intervalSec: Int,
+    ) : UploadPayload
 }
 
 /**
@@ -251,6 +255,23 @@ class MultiDisplayUploadCoordinator(
                             waitRefreshCountdown(displayLabel, currentSlide = total, totalSlides = total)
                             res
                         }
+
+                        is UploadPayload.PlayStoredSlideshow -> {
+                            val caps =
+                                protocol.queryCapabilities(
+                                    mode = InkCardProtocol.MODE_CAROUSEL,
+                                    index = 0,
+                                )
+                            if (caps.storedImages < 2) {
+                                val countLabel =
+                                    if (caps.storedImages == 1) "1 slide" else "${caps.storedImages} slides"
+                                throw BleProtocolException(
+                                    "Only $countLabel stored on $displayLabel. Upload slides first to play a slideshow.",
+                                )
+                            }
+                            protocol.setSlideshowInterval(payload.intervalSec)
+                            caps
+                        }
                     }
 
                 capabilitiesById[display.id] = caps
@@ -274,10 +295,17 @@ class MultiDisplayUploadCoordinator(
                 val summary =
                     if (succeeded.size == 1) {
                         val targetLabel = succeeded.first().displayIdentity().primaryTitle
-                        if (payload is UploadPayload.ClearDisplay) {
-                            "Cleared $targetLabel."
-                        } else {
-                            "Uploaded to $targetLabel."
+                        when (payload) {
+                            is UploadPayload.ClearDisplay -> "Cleared $targetLabel."
+                            is UploadPayload.PlayStoredSlideshow -> {
+                                val count = capabilitiesById[succeeded.first().id]?.storedImages
+                                if (count != null && count > 0) {
+                                    "Playing $count stored slides on $targetLabel."
+                                } else {
+                                    "Slideshow started on $targetLabel."
+                                }
+                            }
+                            else -> "Uploaded to $targetLabel."
                         }
                     } else {
                         "Uploaded to all ${succeeded.size} displays."
