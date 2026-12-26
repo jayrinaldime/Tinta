@@ -48,9 +48,9 @@ flowchart TD
 | `:core-ble` | Android Library | Split into (1) pure-Kotlin `InkCardProtocol` state machine (`AC 20/2F/21/22 CA`, `AC 02`, `91 02`) + multi-display `UploadCoordinator`, and (2) thin `AndroidBleTransport` wrapping `BluetoothLeScanner` & `BluetoothGatt`. | Only in `transport/` |
 | `:core-storage` | Android Library | File + JSON persistence for named Projects (`filesDir/projects/<uuid>/`) with atomic auto-save, rename, duplicate, delete, plus `DisplayProfileStore` (JSON). | Minimal (`Context.filesDir`) |
 | `:feature-studio` | Android Library | Empty Studio, pinch-to-zoom & pan canvas, `Aa` movable/pinch-scalable/top-corner-rotatable text overlays, Color Picker, presets & sliders, live E-Ink preview, and non-destructive slide re-editing. | Compose UI |
-| `:feature-slideshow` | Android Library | Unlimited Queue grid (`01`–`06` Active + `07+` Standby), reorder/edit/delete, `Switch Every` (`30s`..`18h 12m 15s` + Custom H/M/S), Full-Screen viewer with Auto-Play. | Compose UI |
+| `:feature-slideshow` | Android Library | Unlimited Queue grid (`01`–`06` Active + `07+` Standby) with per-slide orientation framing, reorder/duplicate/edit/delete, docked bottom bar (`Switch Every` sheet `30s`..`18h 12m 15s`, New Slide in Studio, Full-Screen, Play Stored Slides, Stop, Upload), Full-Screen viewer with Auto-Play. | Compose UI |
 | `:feature-displays` | Android Library | First-Run **Find Your Display** screen, Top-Right **Displays** bottom sheet (tap-to-rename local nickname, swipe-left delete with active-display guard, battery, Color Test Card, Clear Display, filtered Nearby displays). | Compose UI |
-| `:app` | Android App | `MainActivity`, Tinta launch splash, `ACTION_SEND` / `ACTION_SEND_MULTIPLE` / `ACTION_VIEW` intent router, runtime BLE permission coordinator, system-following theme (`ThemeMode.SYSTEM`), 2-tab nav + top-left Saved Projects drawer (`Untitled` instant new projects, `last_project_id` relaunch restore), unified active-target **Review & Upload** sheet (no target picker; locked while active; two-line progress card; `~22s` refreshing countdown). | Android App |
+| `:app` | Android App | `MainActivity`, Tinta launch splash, `ACTION_SEND` / `ACTION_SEND_MULTIPLE` / `ACTION_VIEW` intent router, runtime BLE permission coordinator, system-following theme (`ThemeMode.SYSTEM`), top segmented 2-tab switcher (`TintaTopTabBar`) + top-left Saved Projects drawer (`Untitled` instant new projects, `last_project_id` relaunch restore), unified active-target **Review & Upload** sheet (per-display 4-way mounting picker, mixed-orientation support, 5s auto-close on completion, locked while active, two-line progress card, `~22s` refreshing countdown). | Android App |
 
 ---
 
@@ -81,9 +81,11 @@ data class DisplayProfile(
     val spec: TargetDeviceSpec = TargetDeviceSpec(),
     val lastBatteryPercent: Int? = null,
     val lastStoredCount: Int? = null,
+    val portraitUploadOrientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
+    val landscapeUploadOrientation: ProjectOrientation = ProjectOrientation.LANDSCAPE_CW,
 )
 
-enum class ProjectOrientation { PORTRAIT, LANDSCAPE_CW, LANDSCAPE_CCW }
+enum class ProjectOrientation { PORTRAIT, PORTRAIT_UPSIDE_DOWN, LANDSCAPE_CW, LANDSCAPE_CCW }
 enum class GradientDirection { VERTICAL, HORIZONTAL, DIAGONAL_TL_BR, DIAGONAL_TR_BL }
 
 sealed interface CanvasBackground {
@@ -120,6 +122,7 @@ data class SlideItem(               // Stored in slides/<slide-uuid>.json
     val sourceWidth: Int = 0,
     val sourceHeight: Int = 0,
     val background: CanvasBackground? = null, // null defaults to Photo for v1.0 compatibility
+    val orientation: ProjectOrientation? = null, // Per-slide orientation; null falls back to ProjectMetadata.orientation
     val transform: CropTransform = CropTransform(),
     val adjustments: ImageAdjustments = ImageAdjustments(),
     val textLayers: List<TextLayer> = emptyList(),
@@ -302,7 +305,7 @@ flowchart LR
 - **Interactive Framing & Exact Selection Bounds:**
   - `MainActivity` runs a `snapshotFlow().conflate()` fast half-res preview loop (never cancelled mid-frame) followed by a `140ms`-debounced full-resolution settle render, JSON save, and `.thumb.png` cache write (zero disk I/O during drag frames).
   - The orange selection outline and tap hit target measure the exact same `StaticLayout` parameters as `EInkPreviewRenderer.drawTextLayer` for 1:1 visual alignment.
-- **Focused Select-to-Inspect Modes:** Selecting either a text layer, the image/background canvas, or a foreground design overlay keeps the canvas full size and hides the upper framing toolbar, **+ Slideshow**, **Review & Upload**, and the floating **Studio / Slideshow** nav pill, placing only the active element's properties and a **Done (`✓`)** button in the lower area.
+- **Focused Select-to-Inspect Modes:** Selecting either a text layer, the image/background canvas, or a foreground design overlay hides the top **Studio | Slideshow** tab bar and the docked Studio bottom toolbar, placing only the active element's properties and a **Done (`✓`)** button in the scrollable lower area.
 - **Adaptive Launcher Icon:** Borderless VectorDrawable (`ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`) using the exact splash screen palette (`#0F1316`, `#F0ECE1`, `#DFB456`, `#C8614B`, `#678E75`, `#4A79A5`, `#3A648E`, `#1C2327`).
 - **Bundled Multilingual Fonts (`:feature-studio/res/font/`):**
   - `dela_gothic_one.ttf` (**Meme** — EN + full JP)
@@ -334,7 +337,7 @@ interface BleTransport {
   - `stopSlideshow()` → `AC 21 CA`.
   - `clearDisplay(display, whitePackedBytes)` → `AC 21 CA` followed by uploading a solid all-white frame (`EInkPalette` index `1`).
   - `renameDevice(newName)` → implemented (`AC 30 CA 0B <11 UTF-8 bytes, space-padded>`) in `InkCardProtocol` and verified via `scripts/rename_device.py`, but **ignored with no ACK** on live `inkcard-A0-6` hardware; UI uses instant local nicknames instead.
-- **`MultiDisplayUploadCoordinator` + `BleUploadService` (Foreground Service):** `BleUploadService` (`foregroundServiceType="connectedDevice"`) hosts the upload coroutine so transfers continue uninterrupted if the user switches apps or locks the phone, updating a live progress notification and stopping itself immediately on completion or failure. Because the display sends `91 02 00` right before its **~22-second physical screen flash**, `MultiDisplayUploadCoordinator` disconnects safely and emits `UploadState.Refreshing(displayName, currentSlide, totalSlides, remainingSeconds)` for a live 22-second countdown (`Cancel` hidden/disabled in both `ReviewAndUploadSheet` and notification). All single-image, slideshow, **Color Test Card**, and **Clear Display** (`UploadPayload.ClearDisplay`) actions route through the single active-target `ReviewAndUploadSheet` targeting the display selected in the top-right pill (no target picker card; inline error shown only when missing/offline/incompatible; two-line progress card with display name/MAC above status text; dismissal locked while active). Display labels resolve via `DisplayProfile.displayIdentity()` (MAC-first without redundant model name alongside the MAC address).
+- **`MultiDisplayUploadCoordinator` + `BleUploadService` (Foreground Service):** `BleUploadService` (`foregroundServiceType="connectedDevice"`) hosts the upload coroutine so transfers continue uninterrupted if the user switches apps or locks the phone, updating a live progress notification and stopping itself immediately on completion or failure. Because the display sends `91 02 00` right before its **~22-second physical screen flash**, `MultiDisplayUploadCoordinator` disconnects safely and emits `UploadState.Refreshing(displayName, currentSlide, totalSlides, remainingSeconds)` for a live 22-second countdown (`Cancel` hidden/disabled in both `ReviewAndUploadSheet` and notification). All single-image, slideshow (with per-slide `0°`/`180°`/`90° CW`/`90° CCW` rotation packing via `ColumnMajorPacker.pack4bppWithOrientation`), **Play Stored Slides** (`UploadPayload.PlayStoredSlideshow` — queries `AC 20 CA` for `storedImages >= 2` and sends `AC 22 CA` without re-uploading), **Color Test Card**, and **Clear Display** (`UploadPayload.ClearDisplay`) actions route through the single active-target `ReviewAndUploadSheet` targeting the display selected in the top-right pill (per-display remembered mounting direction picker for Portrait/Upside-Down and/or Landscape Left/Right; auto-closes 5 seconds after completion; dismissal locked while active). Display labels resolve via `DisplayProfile.displayIdentity()` (MAC-first without redundant model name alongside the MAC address).
 
 ---
 
