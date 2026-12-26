@@ -1,5 +1,11 @@
 package com.tinta.feature.displays
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,8 +16,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,7 +26,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -31,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -141,26 +147,31 @@ fun DisplaysBottomSheet(
                     }
                 }
 
-                // Connected / active display hero card
-                uiState.activeDisplay?.let { active ->
-                    item(key = "hero_${active.id}") {
-                        ActiveDisplayHeroCard(
-                            display = active,
-                            isConnected = uiState.isConnected,
-                            onSendColorTestCard = onSendColorTestCard,
-                            onClearDisplay = onClearDisplay,
-                            onRenameClick = { renameTarget = active },
-                        )
-                    }
-                }
-
-                if (uiState.statusMessage != null) {
+                // Transient action status banner (skip redundant "Connected to ..." since the
+                // selected display card renders an inline connection badge).
+                val bannerStatus =
+                    uiState.statusMessage?.takeUnless { it.startsWith("Connected to ", ignoreCase = true) }
+                if (bannerStatus != null) {
                     item(key = "status") {
-                        Text(
-                            text = uiState.statusMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+                                        RoundedCornerShape(12.dp),
+                                    ).padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = bannerStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
 
@@ -174,19 +185,52 @@ fun DisplaysBottomSheet(
                     }
                 }
 
-                // Saved displays switcher (show delete icon on every row)
+                // Fallback if active display is not present in savedDisplays
+                val activeOutsideSaved =
+                    uiState.activeDisplay?.takeIf { active ->
+                        uiState.savedDisplays.none { it.id == active.id }
+                    }
+                if (activeOutsideSaved != null) {
+                    item(key = "active_unsaved_${activeOutsideSaved.id}") {
+                        SavedDisplayCard(
+                            display = activeOutsideSaved,
+                            isSelected = true,
+                            isConnected = uiState.isConnected,
+                            isConnecting = uiState.isConnecting,
+                            onSelect = {},
+                            onSendColorTestCard = onSendColorTestCard,
+                            onClearDisplay = onClearDisplay,
+                            onRenameClick = { renameTarget = activeOutsideSaved },
+                        )
+                    }
+                }
+
+                // Saved displays list — the selected display expands in place with full details
+                // and actions instead of duplicating a separate hero card above.
                 if (uiState.savedDisplays.isNotEmpty()) {
                     item(key = "saved_header") {
-                        Text(
-                            text = "Saved displays",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Saved displays",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (uiState.savedDisplays.size > 1) {
+                                Text(
+                                    text = "Tap to switch · Swipe to remove",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                )
+                            }
+                        }
                     }
                     items(uiState.savedDisplays, key = { "saved_${it.id}" }) { saved ->
                         val isActive = saved.id == uiState.activeDisplay?.id
-                        val identity = saved.displayIdentity()
-                        val titleText = identity.primaryTitle
+                        val titleText = saved.displayIdentity().primaryTitle
                         val dismissState = rememberSwipeToDismissBoxState()
                         LaunchedEffect(dismissState.currentValue) {
                             if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
@@ -203,9 +247,8 @@ fun DisplaysBottomSheet(
                                 Box(
                                     modifier =
                                         Modifier
-                                            .fillMaxWidth()
-                                            .height(64.dp)
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(18.dp))
                                             .background(MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
                                             .padding(horizontal = 20.dp),
                                     contentAlignment = Alignment.CenterEnd,
@@ -218,65 +261,16 @@ fun DisplaysBottomSheet(
                                 }
                             },
                         ) {
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(MaterialTheme.colorScheme.surface)
-                                        .border(
-                                            1.dp,
-                                            if (isActive) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.outline
-                                            },
-                                            RoundedCornerShape(14.dp),
-                                        ).clickable { onSelectSavedDisplay(saved) }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = titleText,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (identity.hasCustomLabel && identity.secondarySubtitle.isNotEmpty()) {
-                                        Text(
-                                            text = identity.secondarySubtitle,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontSize = 12.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Text(
-                                        text =
-                                            if (saved.bleAddress.isNullOrBlank()) {
-                                                identity.secondarySubtitle
-                                            } else {
-                                                "${saved.spec.width} × ${saved.spec.height} · " +
-                                                    "${saved.spec.colorCount}-Color"
-                                            },
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (isActive) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = "Active",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
+                            SavedDisplayCard(
+                                display = saved,
+                                isSelected = isActive,
+                                isConnected = uiState.isConnected,
+                                isConnecting = uiState.isConnecting,
+                                onSelect = { onSelectSavedDisplay(saved) },
+                                onSendColorTestCard = onSendColorTestCard,
+                                onClearDisplay = onClearDisplay,
+                                onRenameClick = { renameTarget = saved },
+                            )
                         }
                     }
                 }
@@ -418,68 +412,75 @@ private fun RenameDisplayDialog(
 }
 
 @Composable
-private fun ActiveDisplayHeroCard(
+private fun SavedDisplayCard(
     display: DisplayProfile,
+    isSelected: Boolean,
     isConnected: Boolean,
+    isConnecting: Boolean,
+    onSelect: () -> Unit,
     onSendColorTestCard: () -> Unit,
     onClearDisplay: () -> Unit,
     onRenameClick: () -> Unit,
 ) {
-    val canUpload = !display.bleAddress.isNullOrBlank()
+    val canUpload = !display.bleAddress.isNullOrBlank() && !isConnecting
+    val identity = display.displayIdentity()
+    val cardShape = RoundedCornerShape(18.dp)
+
     Column(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(cardShape)
                 .background(MaterialTheme.colorScheme.surface)
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
-                .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+                .border(
+                    width = 1.dp,
+                    color =
+                        if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                    shape = cardShape,
+                ).then(
+                    if (isSelected) {
+                        Modifier
+                    } else {
+                        Modifier.clickable(onClick = onSelect)
+                    },
+                ).animateContentSize()
+                .padding(horizontal = 14.dp, vertical = if (isSelected) 14.dp else 12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MiniatureEInkIcon(modifier = Modifier.size(width = 30.dp, height = 40.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    val identity = display.displayIdentity()
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier =
+            MiniatureEInkIcon(modifier = Modifier.size(width = 28.dp, height = 38.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier =
+                        if (isSelected) {
                             Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(onClick = onRenameClick)
-                                .padding(end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    ) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isConnected) {
-                                            MaterialTheme.colorScheme.tertiary
-                                        } else {
-                                            MaterialTheme.colorScheme.secondary
-                                        },
-                                    ),
-                        )
-                        Text(
-                            text = identity.primaryTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
+                                .padding(end = 4.dp, top = 1.dp, bottom = 1.dp)
+                        } else {
+                            Modifier
+                        },
+                ) {
+                    Text(
+                        text = identity.primaryTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isSelected) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = "Edit display label",
@@ -487,133 +488,153 @@ private fun ActiveDisplayHeroCard(
                             modifier = Modifier.size(14.dp),
                         )
                     }
-                    if (identity.hasCustomLabel && identity.secondarySubtitle.isNotEmpty()) {
-                        Text(
-                            text = identity.secondarySubtitle,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                }
+                if (identity.hasCustomLabel && identity.secondarySubtitle.isNotEmpty()) {
                     Text(
-                        text =
-                            if (display.bleAddress.isNullOrBlank()) {
-                                identity.secondarySubtitle
-                            } else {
-                                "${display.spec.width} × ${display.spec.height} · " +
-                                    "${display.spec.colorCount}-Color"
-                            },
+                        text = identity.secondarySubtitle,
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                val baseSpecText =
+                    if (display.bleAddress.isNullOrBlank()) {
+                        identity.secondarySubtitle
+                    } else {
+                        "${display.spec.width} × ${display.spec.height} · " +
+                            "${display.spec.colorCount}-Color"
+                    }
+                val specLineText =
+                    if (display.lastBatteryPercent != null) {
+                        "$baseSpecText · ${display.lastBatteryPercent}%"
+                    } else {
+                        baseSpecText
+                    }
+                Text(
+                    text = specLineText,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
-            if (display.lastBatteryPercent != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
+            if (isSelected) {
+                if (isConnected || isConnecting) {
+                    ConnectionStatusBadge(isConnected = isConnected)
+                } else {
                     Icon(
-                        imageVector = Icons.Rounded.BatteryStd,
-                        contentDescription = "Battery",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "${display.lastBatteryPercent}%",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Selected",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
+            } else {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                )
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        AnimatedVisibility(
+            visible = isSelected,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
         ) {
-            StatChip(
-                label = "Slideshow",
-                value =
-                    "${display.lastStoredCount ?: 0} / ${display.spec.maxSlideshowSlots}",
-                modifier = Modifier.weight(1f),
-            )
-            StatChip(
-                label = "Panel",
-                value = "${display.spec.colorCount}-Color",
-                modifier = Modifier.weight(1f),
-            )
-        }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                    thickness = 1.dp,
+                )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Button(
-                onClick = onSendColorTestCard,
-                enabled = canUpload,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp),
-                colors =
-                    ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                    ),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Palette,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.size(6.dp))
-                Text("Color Test", fontSize = 13.sp)
-            }
-            OutlinedButton(
-                onClick = onClearDisplay,
-                enabled = canUpload,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.LayersClear,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.size(6.dp))
-                Text("Clear Display", fontSize = 13.sp, maxLines = 1)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onSendColorTestCard,
+                        enabled = canUpload,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors =
+                            ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Color Test", fontSize = 13.sp, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onClearDisplay,
+                        enabled = canUpload,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LayersClear,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Clear", fontSize = 13.sp, maxLines = 1)
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun StatChip(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-) {
-    Column(
+private fun ConnectionStatusBadge(isConnected: Boolean) {
+    val accent =
+        if (isConnected) {
+            MaterialTheme.colorScheme.tertiary
+        } else {
+            MaterialTheme.colorScheme.primary
+        }
+    val label =
+        if (isConnected) {
+            "Connected"
+        } else {
+            "Connecting…"
+        }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier =
-            modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(accent.copy(alpha = 0.14f))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(accent),
+        )
         Text(
             text = label,
             fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = value,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Medium,
+            color = accent,
+            maxLines = 1,
         )
     }
 }

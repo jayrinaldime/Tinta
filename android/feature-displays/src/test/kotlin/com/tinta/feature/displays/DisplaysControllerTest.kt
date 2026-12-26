@@ -76,4 +76,28 @@ class DisplaysControllerTest {
         assertEquals("DD:45:28", cleared.displayIdentity().pillTitle)
         assertFalse(cleared.displayIdentity().hasCustomLabel)
     }
+
+    @Test
+    fun selectActiveDisplayClearsStaleConnectionStatusMessage() {
+        val store = DisplayProfileStore(tempFolder.newFolder("tinta"))
+        val controller = DisplaysController(store)
+
+        val left =
+            controller.saveConnectedDisplay(
+                device = DiscoveredBleDevice(address = "F2:60:31:32:46:17", name = "inkcard-L", rssi = -55),
+                nickname = "Left",
+            )
+        controller.saveConnectedDisplay(
+            device = DiscoveredBleDevice(address = "F2:60:31:32:45:28", name = "inkcard-R", rssi = -58),
+            nickname = "Right",
+        )
+        assertEquals("Connected to Right", controller.uiState.value.statusMessage)
+
+        controller.selectActiveDisplay(left.id)
+        val active = controller.uiState.value.activeDisplay
+        assertEquals(left.id, active?.id)
+        assertFalse(controller.uiState.value.isConnected)
+        assertNull(controller.uiState.value.statusMessage)
+        assertNull(controller.uiState.value.errorMessage)
+    }
 }

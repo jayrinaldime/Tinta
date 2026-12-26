@@ -175,6 +175,8 @@ class DisplaysController(
                 savedDisplays = displayStore.listDisplays(),
                 activeDisplay = selected,
                 isConnected = false,
+                statusMessage = null,
+                errorMessage = null,
             )
         }
         return selected
