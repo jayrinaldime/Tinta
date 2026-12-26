@@ -1,6 +1,7 @@
 package com.tinta.feature.studio
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.tinta.core.eink.EInkPalette
 import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.CropTransform
@@ -21,11 +22,14 @@ import com.tinta.core.model.TextLayer
 import com.tinta.core.model.newEntityId
 import com.tinta.core.storage.DraftManager
 import com.tinta.core.storage.ProjectRepository
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlin.math.abs
+import kotlinx.coroutines.launch
 
 const val MIN_CROP_SCALE: Float = 0.5f
 const val MAX_CROP_SCALE: Float = 6f
@@ -96,9 +100,12 @@ data class StudioUiState(
 class StudioViewModel(
     private val projectRepository: ProjectRepository? = null,
     private val draftManager: DraftManager? = null,
+    private val ioDispatcher: CoroutineDispatcher? = null,
+    private val persistDebounceMs: Long = 0L,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(StudioUiState())
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
+    private var pendingPersistJob: Job? = null
 
     /**
      * Loads an existing slide (e.g. from Slideshow or Saved Projects) for non-destructive editing.
@@ -108,6 +115,7 @@ class StudioViewModel(
         slide: SlideItem,
         orientation: ProjectOrientation = _uiState.value.orientation,
     ) {
+        pendingPersistJob?.cancel()
         val resolvedOrientation = slide.effectiveOrientation(orientation)
         _uiState.value =
             StudioUiState(
@@ -120,6 +128,7 @@ class StudioViewModel(
                 isEditingBackground = false,
                 showNewCanvasConfirmDialog = false,
                 showOriginal = false,
+                isTuneExpanded = false,
             )
     }
 
@@ -130,7 +139,10 @@ class StudioViewModel(
         projectId: String?,
         orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
     ) {
-        _uiState.update { it.copy(activeProjectId = projectId, orientation = orientation) }
+        _uiState.update { state ->
+            val resolvedOrientation = state.slide?.effectiveOrientation(orientation) ?: orientation
+            state.copy(activeProjectId = projectId, orientation = resolvedOrientation)
+        }
     }
 
     /**
@@ -207,6 +219,7 @@ class StudioViewModel(
                 isEditingBackground = false,
                 showNewCanvasConfirmDialog = false,
                 showOriginal = false,
+                isTuneExpanded = false,
             )
         }
         persist(slide)
@@ -273,12 +286,34 @@ class StudioViewModel(
         label: String = "Signboard",
         enterBackgroundEditor: Boolean = true,
         slideId: String = newEntityId(),
+    ): SlideItem =
+        createBackgroundSlide(
+            background = background,
+            label = label,
+            enterBackgroundEditor = enterBackgroundEditor,
+            slideId = slideId,
+            shouldPersist = true,
+        )
+
+    private fun createBackgroundSlide(
+        background: CanvasBackground,
+        label: String = "Signboard",
+        enterBackgroundEditor: Boolean = true,
+        slideId: String = newEntityId(),
+        shouldPersist: Boolean = true,
     ): SlideItem {
         val sanitizedBg =
             when (background) {
                 is CanvasBackground.Gradient ->
                     CanvasBackground.gradient(background.colorsHex, background.direction)
                 else -> background
+            }
+        val baseAdjustments = ImageAdjustments(preset = ProcessingPreset.CRISP_GRAPHIC)
+        val resolvedAdjustments =
+            if (backgroundRequiresDithering(sanitizedBg)) {
+                baseAdjustments.copy(dither = DitherAlgorithm.FLOYD_STEINBERG)
+            } else {
+                baseAdjustments
             }
         val slide =
             SlideItem(
@@ -289,10 +324,7 @@ class StudioViewModel(
                 sourceWidth = EInkPalette.DEFAULT_WIDTH,
                 sourceHeight = EInkPalette.DEFAULT_HEIGHT,
                 transform = CropTransform(),
-                adjustments =
-                    ImageAdjustments(
-                        preset = ProcessingPreset.CRISP_GRAPHIC,
-                    ),
+                adjustments = resolvedAdjustments,
                 textLayers = emptyList(),
                 background = sanitizedBg,
                 orientation = _uiState.value.orientation,
@@ -301,12 +333,17 @@ class StudioViewModel(
             it.copy(
                 slide = slide,
                 selectedTextLayerId = null,
+                selectedImageLayerId = null,
+                selectedShapeLayerId = null,
                 isEditingBackground = enterBackgroundEditor,
                 showNewCanvasConfirmDialog = false,
                 showOriginal = false,
+                isTuneExpanded = false,
             )
         }
-        persist(slide)
+        if (shouldPersist) {
+            persist(slide)
+        }
         return slide
     }
 
@@ -329,7 +366,7 @@ class StudioViewModel(
      * Exits Focused Image / Background Properties mode back to default Studio view.
      */
     fun exitBackgroundMode() {
-        _uiState.update { it.copy(isEditingBackground = false) }
+        _uiState.update { it.copy(isEditingBackground = false, isTuneExpanded = false) }
     }
 
     /**
@@ -503,21 +540,19 @@ class StudioViewModel(
         panDx: Float,
         panDy: Float,
     ) {
-        val current = _uiState.value.slide ?: return
-        val t = current.transform
-        val nextScale = (t.scale * scaleFactor).coerceIn(MIN_CROP_SCALE, MAX_CROP_SCALE)
-        val updated =
+        updateSlide(debounced = true) { current ->
+            val t = current.transform
+            val nextScale = (t.scale * scaleFactor).coerceIn(MIN_CROP_SCALE, MAX_CROP_SCALE)
+            val effectiveScaleFactor = if (t.scale > 0f) nextScale / t.scale else 1f
             current.copy(
                 transform =
                     t.copy(
                         scale = nextScale,
-                        offsetX = t.offsetX + panDx,
-                        offsetY = t.offsetY + panDy,
+                        offsetX = t.offsetX * effectiveScaleFactor + panDx,
+                        offsetY = t.offsetY * effectiveScaleFactor + panDy,
                     ),
             )
-        if (updated == current) return
-        // Update state immediately without blocking the UI thread with disk writes on every drag frame.
-        _uiState.update { it.copy(slide = updated) }
+        }
     }
 
     fun rotate90() {
@@ -553,20 +588,38 @@ class StudioViewModel(
     }
 
     fun updateBrightness(value: Float) {
-        updateSlide { current ->
+        updateSlide(debounced = true) { current ->
             current.copy(adjustments = current.adjustments.copy(brightness = value.coerceIn(0.5f, 1.8f)))
         }
     }
 
     fun updateContrast(value: Float) {
-        updateSlide { current ->
+        updateSlide(debounced = true) { current ->
             current.copy(adjustments = current.adjustments.copy(contrast = value.coerceIn(0.5f, 1.8f)))
         }
     }
 
     fun updateSaturation(value: Float) {
-        updateSlide { current ->
+        updateSlide(debounced = true) { current ->
             current.copy(adjustments = current.adjustments.copy(saturation = value.coerceIn(0f, 2f)))
+        }
+    }
+
+    /**
+     * Resets Brightness, Contrast, and Saturation back to the active preset's defaults in a
+     * single atomic update.
+     */
+    fun resetTune() {
+        updateSlide { current ->
+            val preset = current.adjustments.preset
+            current.copy(
+                adjustments =
+                    current.adjustments.copy(
+                        brightness = preset.brightness,
+                        contrast = preset.contrast,
+                        saturation = preset.saturation,
+                    ),
+            )
         }
     }
 
@@ -585,10 +638,11 @@ class StudioViewModel(
     fun addTextLayer(initialText: String = "TEXT"): TextLayer {
         val currentSlide =
             _uiState.value.slide
-                ?: startWithBackground(
+                ?: createBackgroundSlide(
                     background = CanvasBackground.Solid("#FFFFFF"),
                     label = "Signboard",
                     enterBackgroundEditor = false,
+                    shouldPersist = false,
                 )
         val offsetStep = (currentSlide.textLayers.size % 4) * 0.08f
         val bg = currentSlide.effectiveBackground
@@ -658,10 +712,11 @@ class StudioViewModel(
     ): ImageLayer {
         val currentSlide =
             _uiState.value.slide
-                ?: startWithBackground(
+                ?: createBackgroundSlide(
                     background = CanvasBackground.Solid("#FFFFFF"),
                     label = "Signboard",
                     enterBackgroundEditor = false,
+                    shouldPersist = false,
                 )
         val layer =
             ImageLayer(
@@ -703,10 +758,10 @@ class StudioViewModel(
         dxNormalized: Float,
         dyNormalized: Float,
     ) {
-        updateImageLayer(layerId) {
+        updateImageLayer(layerId, debounced = true) {
             it.copy(
-                x = (it.x + dxNormalized).coerceIn(0.05f, 0.95f),
-                y = (it.y + dyNormalized).coerceIn(0.05f, 0.95f),
+                x = OverlayReducer.clampPosition(it.x + dxNormalized),
+                y = OverlayReducer.clampPosition(it.y + dyNormalized),
             )
         }
     }
@@ -715,7 +770,7 @@ class StudioViewModel(
         layerId: String,
         scaleFactor: Float,
     ) {
-        updateImageLayer(layerId) {
+        updateImageLayer(layerId, debounced = true) {
             it.copy(scale = (it.scale * scaleFactor).coerceIn(MIN_OVERLAY_SCALE, MAX_OVERLAY_SCALE))
         }
     }
@@ -724,10 +779,8 @@ class StudioViewModel(
         layerId: String,
         deltaDeg: Float,
     ) {
-        updateImageLayer(layerId) { layer ->
-            val raw = normalizeAngle(layer.rotationDeg + deltaDeg)
-            val snapped = if (abs(raw) <= ROTATION_SNAP_THRESHOLD_DEG) 0f else raw
-            layer.copy(rotationDeg = snapped)
+        updateImageLayer(layerId, debounced = true) { layer ->
+            layer.copy(rotationDeg = OverlayReducer.applySnappedRotation(layer.rotationDeg, deltaDeg))
         }
     }
 
@@ -764,10 +817,11 @@ class StudioViewModel(
     fun addShapeLayer(type: ShapeType): ShapeLayer {
         val currentSlide =
             _uiState.value.slide
-                ?: startWithBackground(
+                ?: createBackgroundSlide(
                     background = CanvasBackground.Solid("#FFFFFF"),
                     label = "Signboard",
                     enterBackgroundEditor = false,
+                    shouldPersist = false,
                 )
         val defaultHeight =
             when (type) {
@@ -820,10 +874,10 @@ class StudioViewModel(
         dxNormalized: Float,
         dyNormalized: Float,
     ) {
-        updateShapeLayer(layerId) {
+        updateShapeLayer(layerId, debounced = true) {
             it.copy(
-                x = (it.x + dxNormalized).coerceIn(0.05f, 0.95f),
-                y = (it.y + dyNormalized).coerceIn(0.05f, 0.95f),
+                x = OverlayReducer.clampPosition(it.x + dxNormalized),
+                y = OverlayReducer.clampPosition(it.y + dyNormalized),
             )
         }
     }
@@ -832,7 +886,7 @@ class StudioViewModel(
         layerId: String,
         scaleFactor: Float,
     ) {
-        updateShapeLayer(layerId) {
+        updateShapeLayer(layerId, debounced = true) {
             it.copy(
                 widthNorm = (it.widthNorm * scaleFactor).coerceIn(MIN_SHAPE_SIZE_NORM, MAX_SHAPE_SIZE_NORM),
                 heightNorm = (it.heightNorm * scaleFactor).coerceIn(MIN_SHAPE_SIZE_NORM, MAX_SHAPE_SIZE_NORM),
@@ -844,10 +898,8 @@ class StudioViewModel(
         layerId: String,
         deltaDeg: Float,
     ) {
-        updateShapeLayer(layerId) { layer ->
-            val raw = normalizeAngle(layer.rotationDeg + deltaDeg)
-            val snapped = if (abs(raw) <= ROTATION_SNAP_THRESHOLD_DEG) 0f else raw
-            layer.copy(rotationDeg = snapped)
+        updateShapeLayer(layerId, debounced = true) { layer ->
+            layer.copy(rotationDeg = OverlayReducer.applySnappedRotation(layer.rotationDeg, deltaDeg))
         }
     }
 
@@ -869,7 +921,7 @@ class StudioViewModel(
         layerId: String,
         widthDp: Float,
     ) {
-        updateShapeLayer(layerId) {
+        updateShapeLayer(layerId, debounced = true) {
             it.copy(strokeWidthDp = widthDp.coerceIn(MIN_STROKE_WIDTH_DP, MAX_STROKE_WIDTH_DP))
         }
     }
@@ -915,10 +967,10 @@ class StudioViewModel(
         dxNormalized: Float,
         dyNormalized: Float,
     ) {
-        updateTextLayer(layerId) {
+        updateTextLayer(layerId, debounced = true) {
             it.copy(
-                x = (it.x + dxNormalized).coerceIn(0.05f, 0.95f),
-                y = (it.y + dyNormalized).coerceIn(0.05f, 0.95f),
+                x = OverlayReducer.clampPosition(it.x + dxNormalized),
+                y = OverlayReducer.clampPosition(it.y + dyNormalized),
             )
         }
     }
@@ -927,7 +979,7 @@ class StudioViewModel(
         layerId: String,
         scaleFactor: Float,
     ) {
-        updateTextLayer(layerId) {
+        updateTextLayer(layerId, debounced = true) {
             it.copy(sizeSp = (it.sizeSp * scaleFactor).coerceIn(MIN_TEXT_SIZE_SP, MAX_TEXT_SIZE_SP))
         }
     }
@@ -940,10 +992,8 @@ class StudioViewModel(
         layerId: String,
         deltaDeg: Float,
     ) {
-        updateTextLayer(layerId) { layer ->
-            val raw = normalizeAngle(layer.rotationDeg + deltaDeg)
-            val snapped = if (abs(raw) <= ROTATION_SNAP_THRESHOLD_DEG) 0f else raw
-            layer.copy(rotationDeg = snapped)
+        updateTextLayer(layerId, debounced = true) { layer ->
+            layer.copy(rotationDeg = OverlayReducer.applySnappedRotation(layer.rotationDeg, deltaDeg))
         }
     }
 
@@ -999,47 +1049,39 @@ class StudioViewModel(
      * Explicitly persists the current slide (used when adding to Slideshow or before uploading).
      */
     fun saveCurrentSlideNow(): SlideItem? {
+        pendingPersistJob?.cancel()
         val current = _uiState.value.slide ?: return null
-        persist(current)
+        persistImmediate(current)
         return current
     }
 
     private fun updateTextLayer(
         layerId: String,
+        debounced: Boolean = false,
         transform: (TextLayer) -> TextLayer,
     ) {
-        updateSlide { current ->
-            val index = current.textLayers.indexOfFirst { it.id == layerId }
-            if (index < 0) return@updateSlide current
-            val updatedLayers = current.textLayers.toMutableList()
-            updatedLayers[index] = transform(updatedLayers[index])
-            current.copy(textLayers = updatedLayers)
+        updateSlide(debounced = debounced) { current ->
+            OverlayReducer.updateTextLayer(current, layerId, transform)
         }
     }
 
     private fun updateImageLayer(
         layerId: String,
+        debounced: Boolean = false,
         transform: (ImageLayer) -> ImageLayer,
     ) {
-        updateSlide { current ->
-            val index = current.imageLayers.indexOfFirst { it.id == layerId }
-            if (index < 0) return@updateSlide current
-            val updatedLayers = current.imageLayers.toMutableList()
-            updatedLayers[index] = transform(updatedLayers[index])
-            current.copy(imageLayers = updatedLayers)
+        updateSlide(debounced = debounced) { current ->
+            OverlayReducer.updateImageLayer(current, layerId, transform)
         }
     }
 
     private fun updateShapeLayer(
         layerId: String,
+        debounced: Boolean = false,
         transform: (ShapeLayer) -> ShapeLayer,
     ) {
-        updateSlide { current ->
-            val index = current.shapeLayers.indexOfFirst { it.id == layerId }
-            if (index < 0) return@updateSlide current
-            val updatedLayers = current.shapeLayers.toMutableList()
-            updatedLayers[index] = transform(updatedLayers[index])
-            current.copy(shapeLayers = updatedLayers)
+        updateSlide(debounced = debounced) { current ->
+            OverlayReducer.updateShapeLayer(current, layerId, transform)
         }
     }
 
@@ -1048,33 +1090,69 @@ class StudioViewModel(
         delta: Int,
     ) {
         updateSlide { current ->
-            val ordered = current.orderedOverlays().toMutableList()
-            val index = ordered.indexOfFirst { it.id == overlayId }
-            if (index < 0) return@updateSlide current
-            val targetIndex = (index + delta).coerceIn(0, ordered.lastIndex)
-            if (targetIndex == index) return@updateSlide current
-            val moved = ordered.removeAt(index)
-            ordered.add(targetIndex, moved)
-
-            val newZById = ordered.mapIndexed { z, item -> item.id to z }.toMap()
-            current.copy(
-                textLayers = current.textLayers.map { it.copy(zIndex = newZById[it.id] ?: it.zIndex) },
-                imageLayers = current.imageLayers.map { it.copy(zIndex = newZById[it.id] ?: it.zIndex) },
-                shapeLayers = current.shapeLayers.map { it.copy(zIndex = newZById[it.id] ?: it.zIndex) },
-            )
+            OverlayReducer.reorderOverlay(current, overlayId, delta)
         }
     }
 
-    private fun updateSlide(transform: (SlideItem) -> SlideItem) {
-        val current = _uiState.value.slide ?: return
-        val updated = transform(current)
-        if (updated == current) return
-        _uiState.update { it.copy(slide = updated) }
-        persist(updated)
+    private fun updateSlide(
+        debounced: Boolean = false,
+        transform: (SlideItem) -> SlideItem,
+    ) {
+        var changedSlide: SlideItem? = null
+        _uiState.update { state ->
+            val current = state.slide ?: return@update state
+            val updated = transform(current)
+            if (updated == current) return@update state
+            changedSlide = updated
+            state.copy(slide = updated)
+        }
+        changedSlide?.let { slide ->
+            if (debounced) {
+                schedulePersist(slide)
+            } else {
+                persist(slide)
+            }
+        }
+    }
+
+    private fun schedulePersist(slide: SlideItem) {
+        val dispatcher = ioDispatcher
+        if (dispatcher == null || persistDebounceMs <= 0L) {
+            persistImmediate(slide)
+            return
+        }
+        val projectId = _uiState.value.activeProjectId
+        pendingPersistJob?.cancel()
+        pendingPersistJob =
+            viewModelScope.launch(dispatcher) {
+                delay(persistDebounceMs)
+                writeSlideToStorage(projectId, slide)
+            }
     }
 
     private fun persist(slide: SlideItem) {
+        val dispatcher = ioDispatcher
+        if (dispatcher == null) {
+            persistImmediate(slide)
+            return
+        }
         val projectId = _uiState.value.activeProjectId
+        pendingPersistJob?.cancel()
+        pendingPersistJob =
+            viewModelScope.launch(dispatcher) {
+                writeSlideToStorage(projectId, slide)
+            }
+    }
+
+    private fun persistImmediate(slide: SlideItem) {
+        val projectId = _uiState.value.activeProjectId
+        writeSlideToStorage(projectId, slide)
+    }
+
+    private fun writeSlideToStorage(
+        projectId: String?,
+        slide: SlideItem,
+    ) {
         if (projectId != null) {
             projectRepository?.saveSlide(projectId, slide, addToSlideshowIfMissing = true)
         } else {
@@ -1090,12 +1168,5 @@ class StudioViewModel(
             is CanvasBackground.Solid -> background.colorHex.uppercase() !in exactPrimaries
             is CanvasBackground.Gradient -> true
         }
-    }
-
-    private fun normalizeAngle(angleDeg: Float): Float {
-        var normalized = angleDeg % 360f
-        if (normalized > 180f) normalized -= 360f
-        if (normalized < -180f) normalized += 360f
-        return normalized
     }
 }

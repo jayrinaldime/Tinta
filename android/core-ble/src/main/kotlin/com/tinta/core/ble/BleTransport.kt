@@ -80,6 +80,10 @@ data class BleDiagnosticEntry(
 class BleDiagnosticsBuffer(
     private val capacity: Int = 200,
 ) {
+    init {
+        require(capacity > 0) { "capacity must be positive: $capacity" }
+    }
+
     private val lock = Any()
     private val entriesList = ArrayDeque<BleDiagnosticEntry>(capacity)
     private val _entries = MutableStateFlow<List<BleDiagnosticEntry>>(emptyList())

@@ -7,7 +7,6 @@ import com.tinta.core.model.SlideshowConfig
 import com.tinta.core.model.TargetDeviceSpec
 import com.tinta.core.model.clampSwitchInterval
 import com.tinta.core.model.newEntityId
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -48,7 +47,7 @@ class ProjectRepository(
     /**
      * Returns the directory path for project [projectId].
      */
-    fun projectDir(projectId: String): File = File(projectsDir, projectId)
+    fun projectDir(projectId: String): File = safeChildFile(projectsDir, projectId)
 
     /**
      * Returns the `slides/` directory path for project [projectId].
@@ -61,7 +60,7 @@ class ProjectRepository(
     fun slideSourceFile(
         projectId: String,
         slide: SlideItem,
-    ): File = File(slidesDir(projectId), slide.sourceFile)
+    ): File = safeChildFile(slidesDir(projectId), slide.sourceFile)
 
     /**
      * Returns the cached thumbnail file path for [slide] inside project [projectId].
@@ -69,7 +68,7 @@ class ProjectRepository(
     fun slideThumbFile(
         projectId: String,
         slide: SlideItem,
-    ): File = File(slidesDir(projectId), slide.thumbFile)
+    ): File = safeChildFile(slidesDir(projectId), slide.thumbFile)
 
     /**
      * Returns the local overlay asset file path for [assetFileName] inside project [projectId].
@@ -77,7 +76,7 @@ class ProjectRepository(
     fun overlayAssetFile(
         projectId: String,
         assetFileName: String,
-    ): File = File(slidesDir(projectId), assetFileName)
+    ): File = safeChildFile(slidesDir(projectId), assetFileName)
 
     /**
      * Lists all valid projects sorted by most recently updated first.
@@ -115,12 +114,15 @@ class ProjectRepository(
                 )
             val dir = projectDir(metadata.id)
             val slidesFolder = File(dir, SLIDES_DIR_NAME)
-            if (!slidesFolder.exists() && !slidesFolder.mkdirs()) {
-                throw IllegalStateException("Unable to create slides directory: $slidesFolder")
+            try {
+                ensureDirectory(slidesFolder)
+                writeMetadata(dir, metadata)
+                writeSlideshow(dir, SlideshowConfig())
+                metadata
+            } catch (t: Throwable) {
+                runCatching { dir.deleteRecursively() }
+                throw t
             }
-            writeMetadata(dir, metadata)
-            writeSlideshow(dir, SlideshowConfig())
-            metadata
         }
     }
 
@@ -137,7 +139,9 @@ class ProjectRepository(
             val slidesFolder = File(dir, SLIDES_DIR_NAME)
             val orderedSlides =
                 slideshow.slideOrder.mapNotNull { slideId ->
-                    readSlide(File(slidesFolder, "$slideId.json"))
+                    runCatching { safeChildFile(slidesFolder, "$slideId.json") }
+                        .getOrNull()
+                        ?.let(::readSlide)
                 }
             LoadedProject(
                 metadata = metadata,
@@ -161,11 +165,9 @@ class ProjectRepository(
             val dir = requireExistingProjectDir(projectId)
             val metadata = requireMetadata(dir)
             val slidesFolder = File(dir, SLIDES_DIR_NAME)
-            if (!slidesFolder.exists() && !slidesFolder.mkdirs()) {
-                throw IllegalStateException("Unable to create slides directory: $slidesFolder")
-            }
+            ensureDirectory(slidesFolder)
 
-            writeSlide(File(slidesFolder, "${slide.id}.json"), slide)
+            writeSlide(safeChildFile(slidesFolder, "${slide.id}.json"), slide)
 
             if (addToSlideshowIfMissing) {
                 val slideshow = readSlideshow(dir) ?: SlideshowConfig()
@@ -179,7 +181,8 @@ class ProjectRepository(
         }
 
     /**
-     * Atomically writes **only** `slideshow.json` (slide order and/or switch interval).
+     * Atomically writes `slideshow.json` (slide order and/or switch interval) and refreshes
+     * `project.json`'s `updatedAtEpochMs`.
      */
     fun updateSlideshow(
         projectId: String,
@@ -193,6 +196,9 @@ class ProjectRepository(
                     slideOrder = slideshowConfig.slideOrder.distinct(),
                 )
             writeSlideshow(dir, sanitized)
+            readMetadata(dir)?.let { metadata ->
+                writeMetadata(dir, metadata.copy(updatedAtEpochMs = clock()))
+            }
             sanitized
         }
 
@@ -257,76 +263,83 @@ class ProjectRepository(
             val newProjectId = newEntityId()
             val targetDir = projectDir(newProjectId)
             val targetSlidesFolder = File(targetDir, SLIDES_DIR_NAME)
-            if (!targetSlidesFolder.exists() && !targetSlidesFolder.mkdirs()) {
-                throw IllegalStateException("Unable to create slides directory: $targetSlidesFolder")
-            }
+            try {
+                ensureDirectory(targetSlidesFolder)
 
-            val newMetadata =
-                sourceMetadata.copy(
-                    id = newProjectId,
-                    name = trimmed,
-                    createdAtEpochMs = now,
-                    updatedAtEpochMs = now,
-                )
+                val newMetadata =
+                    sourceMetadata.copy(
+                        id = newProjectId,
+                        name = trimmed,
+                        createdAtEpochMs = now,
+                        updatedAtEpochMs = now,
+                    )
 
-            val newSlideOrder = mutableListOf<String>()
-            val newSlides = mutableListOf<SlideItem>()
+                val newSlideOrder = mutableListOf<String>()
+                val newSlides = mutableListOf<SlideItem>()
 
-            for (oldSlideId in sourceSlideshow.slideOrder) {
-                val oldSlide = readSlide(File(sourceSlidesFolder, "$oldSlideId.json")) ?: continue
-                val newSlideId = newEntityId()
-                val newSourceFileName = "$newSlideId.jpg"
-                val newThumbFileName = "$newSlideId.thumb.png"
+                for (oldSlideId in sourceSlideshow.slideOrder) {
+                    val oldSlideFile =
+                        runCatching { safeChildFile(sourceSlidesFolder, "$oldSlideId.json") }.getOrNull() ?: continue
+                    val oldSlide = readSlide(oldSlideFile) ?: continue
+                    val newSlideId = newEntityId()
+                    val newSourceFileName = "$newSlideId.jpg"
+                    val newThumbFileName = "$newSlideId.thumb.png"
 
-                copyIfExists(
-                    File(sourceSlidesFolder, oldSlide.sourceFile),
-                    File(targetSlidesFolder, newSourceFileName),
-                )
-                copyIfExists(
-                    File(sourceSlidesFolder, oldSlide.thumbFile),
-                    File(targetSlidesFolder, newThumbFileName),
-                )
-
-                val clonedImageLayers =
-                    oldSlide.imageLayers.map { img ->
-                        val newImgId = newEntityId()
-                        val ext = img.assetFileName.substringAfterLast('.', missingDelimiterValue = "png")
-                        val newAssetName = "$OVERLAY_PREFIX$newImgId.$ext"
-                        copyIfExists(
-                            File(sourceSlidesFolder, img.assetFileName),
-                            File(targetSlidesFolder, newAssetName),
-                        )
-                        img.copy(id = newImgId, assetFileName = newAssetName)
+                    runCatching { safeChildFile(sourceSlidesFolder, oldSlide.sourceFile) }.getOrNull()?.let { src ->
+                        copyIfExists(src, safeChildFile(targetSlidesFolder, newSourceFileName))
+                    }
+                    runCatching { safeChildFile(sourceSlidesFolder, oldSlide.thumbFile) }.getOrNull()?.let { thumb ->
+                        copyIfExists(thumb, safeChildFile(targetSlidesFolder, newThumbFileName))
                     }
 
-                val clonedSlide =
-                    oldSlide.copy(
-                        id = newSlideId,
-                        sourceFile = newSourceFileName,
-                        thumbFile = newThumbFileName,
-                        textLayers = oldSlide.textLayers.map { it.copy(id = newEntityId()) },
-                        imageLayers = clonedImageLayers,
-                        shapeLayers = oldSlide.shapeLayers.map { it.copy(id = newEntityId()) },
+                    val clonedImageLayers =
+                        oldSlide.imageLayers.map { img ->
+                            val newImgId = newEntityId()
+                            val ext =
+                                img.assetFileName
+                                    .substringAfterLast('.', missingDelimiterValue = "png")
+                                    .ifBlank { "png" }
+                            val newAssetName = "$OVERLAY_PREFIX$newImgId.$ext"
+                            val srcAsset =
+                                runCatching { safeChildFile(sourceSlidesFolder, img.assetFileName) }.getOrNull()
+                            if (srcAsset != null) {
+                                copyIfExists(srcAsset, safeChildFile(targetSlidesFolder, newAssetName))
+                            }
+                            img.copy(id = newImgId, assetFileName = newAssetName)
+                        }
+
+                    val clonedSlide =
+                        oldSlide.copy(
+                            id = newSlideId,
+                            sourceFile = newSourceFileName,
+                            thumbFile = newThumbFileName,
+                            textLayers = oldSlide.textLayers.map { it.copy(id = newEntityId()) },
+                            imageLayers = clonedImageLayers,
+                            shapeLayers = oldSlide.shapeLayers.map { it.copy(id = newEntityId()) },
+                        )
+                    writeSlide(safeChildFile(targetSlidesFolder, "$newSlideId.json"), clonedSlide)
+                    newSlideOrder += newSlideId
+                    newSlides += clonedSlide
+                }
+
+                val newSlideshow =
+                    sourceSlideshow.copy(
+                        switchIntervalSec = clampSwitchInterval(sourceSlideshow.switchIntervalSec),
+                        slideOrder = newSlideOrder,
                     )
-                writeSlide(File(targetSlidesFolder, "$newSlideId.json"), clonedSlide)
-                newSlideOrder += newSlideId
-                newSlides += clonedSlide
-            }
+                writeMetadata(targetDir, newMetadata)
+                writeSlideshow(targetDir, newSlideshow)
 
-            val newSlideshow =
-                sourceSlideshow.copy(
-                    switchIntervalSec = clampSwitchInterval(sourceSlideshow.switchIntervalSec),
-                    slideOrder = newSlideOrder,
+                LoadedProject(
+                    metadata = newMetadata,
+                    slideshow = newSlideshow,
+                    slides = newSlides,
+                    projectDir = targetDir,
                 )
-            writeMetadata(targetDir, newMetadata)
-            writeSlideshow(targetDir, newSlideshow)
-
-            LoadedProject(
-                metadata = newMetadata,
-                slideshow = newSlideshow,
-                slides = newSlides,
-                projectDir = targetDir,
-            )
+            } catch (t: Throwable) {
+                runCatching { targetDir.deleteRecursively() }
+                throw t
+            }
         }
     }
 
@@ -344,21 +357,25 @@ class ProjectRepository(
                 return@synchronized false
             }
             val slidesFolder = File(dir, SLIDES_DIR_NAME)
-            val jsonFile = File(slidesFolder, "$slideId.json")
+            val jsonFile = safeChildFile(slidesFolder, "$slideId.json")
             val existingSlide = readSlide(jsonFile)
 
-            val sourceFile = File(slidesFolder, existingSlide?.sourceFile ?: "$slideId.jpg")
-            val thumbFile = File(slidesFolder, existingSlide?.thumbFile ?: "$slideId.thumb.png")
+            val sourceName = existingSlide?.sourceFile?.ifBlank { null } ?: "$slideId.jpg"
+            val thumbName = existingSlide?.thumbFile?.ifBlank { null } ?: "$slideId.thumb.png"
 
             var changed = false
             if (jsonFile.exists()) {
                 changed = jsonFile.delete() || changed
             }
-            if (sourceFile.exists()) {
-                changed = sourceFile.delete() || changed
+            runCatching { safeChildFile(slidesFolder, sourceName) }.getOrNull()?.let { sourceFile ->
+                if (sourceFile.exists()) {
+                    changed = sourceFile.delete() || changed
+                }
             }
-            if (thumbFile.exists()) {
-                changed = thumbFile.delete() || changed
+            runCatching { safeChildFile(slidesFolder, thumbName) }.getOrNull()?.let { thumbFile ->
+                if (thumbFile.exists()) {
+                    changed = thumbFile.delete() || changed
+                }
             }
 
             val removedOverlayAssets =
@@ -378,9 +395,10 @@ class ProjectRepository(
                 val referencedAssets = collectReferencedOverlayAssets(dir, excludingSlideId = slideId)
                 removedOverlayAssets.forEach { assetName ->
                     if (assetName !in referencedAssets) {
-                        val overlayFile = File(slidesFolder, assetName)
-                        if (overlayFile.exists()) {
-                            changed = overlayFile.delete() || changed
+                        runCatching { safeChildFile(slidesFolder, assetName) }.getOrNull()?.let { overlayFile ->
+                            if (overlayFile.exists()) {
+                                changed = overlayFile.delete() || changed
+                            }
                         }
                     }
                 }
@@ -407,7 +425,7 @@ class ProjectRepository(
             if (!dir.isDirectory) return@synchronized false
             val referenced = collectReferencedOverlayAssets(dir, excludingSlideId = null)
             if (assetFileName in referenced) return@synchronized false
-            val overlayFile = File(File(dir, SLIDES_DIR_NAME), assetFileName)
+            val overlayFile = safeChildFile(File(dir, SLIDES_DIR_NAME), assetFileName)
             overlayFile.exists() && overlayFile.delete()
         }
 
@@ -416,13 +434,17 @@ class ProjectRepository(
         excludingSlideId: String?,
     ): Set<String> {
         val slidesFolder = File(dir, SLIDES_DIR_NAME)
-        val slideshow = readSlideshow(dir) ?: return emptySet()
+        if (!slidesFolder.isDirectory) return emptySet()
         return buildSet {
-            slideshow.slideOrder.forEach { id ->
-                if (id == excludingSlideId) return@forEach
-                val slide = readSlide(File(slidesFolder, "$id.json")) ?: return@forEach
-                slide.imageLayers.forEach { add(it.assetFileName) }
-            }
+            slidesFolder
+                .listFiles()
+                .orEmpty()
+                .filter { it.isFile && it.extension == "json" }
+                .forEach { file ->
+                    if (file.nameWithoutExtension == excludingSlideId) return@forEach
+                    val slide = readSlide(file) ?: return@forEach
+                    slide.imageLayers.forEach { add(it.assetFileName) }
+                }
         }
     }
 
@@ -446,14 +468,19 @@ class ProjectRepository(
         val coverThumb =
             firstSlideId
                 ?.let { slideId ->
-                    val slide = readSlide(File(slidesFolder, "$slideId.json"))
-                    val file = File(slidesFolder, slide?.thumbFile ?: "$slideId.thumb.png")
-                    file.takeIf { it.isFile }
+                    val slide =
+                        runCatching { safeChildFile(slidesFolder, "$slideId.json") }
+                            .getOrNull()
+                            ?.let(::readSlide)
+                    val thumbName = slide?.thumbFile?.ifBlank { null } ?: "$slideId.thumb.png"
+                    runCatching { safeChildFile(slidesFolder, thumbName) }
+                        .getOrNull()
+                        ?.takeIf { it.isFile }
                 }
         return ProjectSummary(
             metadata = metadata,
             slideCount = slideshow.slideOrder.size,
-            switchIntervalSec = slideshow.switchIntervalSec,
+            switchIntervalSec = clampSwitchInterval(slideshow.switchIntervalSec),
             coverThumbFile = coverThumb,
         )
     }
@@ -467,10 +494,8 @@ class ProjectRepository(
     private fun requireMetadata(dir: File): ProjectMetadata =
         readMetadata(dir) ?: throw IllegalStateException("Missing or corrupt $PROJECT_FILE_NAME in $dir")
 
-    private fun readMetadata(dir: File): ProjectMetadata? {
-        val raw = fileStore.readTextOrNull(File(dir, PROJECT_FILE_NAME)) ?: return null
-        return decodeOrNull(raw) { json.decodeFromString(ProjectMetadata.serializer(), it) }
-    }
+    private fun readMetadata(dir: File): ProjectMetadata? =
+        fileStore.readJsonOrNull(File(dir, PROJECT_FILE_NAME), json, ProjectMetadata.serializer())
 
     private fun writeMetadata(
         dir: File,
@@ -480,10 +505,8 @@ class ProjectRepository(
         fileStore.writeText(File(dir, PROJECT_FILE_NAME), encoded)
     }
 
-    private fun readSlideshow(dir: File): SlideshowConfig? {
-        val raw = fileStore.readTextOrNull(File(dir, SLIDESHOW_FILE_NAME)) ?: return null
-        return decodeOrNull(raw) { json.decodeFromString(SlideshowConfig.serializer(), it) }
-    }
+    private fun readSlideshow(dir: File): SlideshowConfig? =
+        fileStore.readJsonOrNull(File(dir, SLIDESHOW_FILE_NAME), json, SlideshowConfig.serializer())
 
     private fun writeSlideshow(
         dir: File,
@@ -493,10 +516,7 @@ class ProjectRepository(
         fileStore.writeText(File(dir, SLIDESHOW_FILE_NAME), encoded)
     }
 
-    private fun readSlide(file: File): SlideItem? {
-        val raw = fileStore.readTextOrNull(file) ?: return null
-        return decodeOrNull(raw) { json.decodeFromString(SlideItem.serializer(), it) }
-    }
+    private fun readSlide(file: File): SlideItem? = fileStore.readJsonOrNull(file, json, SlideItem.serializer())
 
     private fun writeSlide(
         file: File,
@@ -514,21 +534,9 @@ class ProjectRepository(
             return
         }
         source.inputStream().use { input ->
-            fileStore.writeBytes(target, input.readBytes())
+            fileStore.write(target) { output -> input.copyTo(output) }
         }
     }
-
-    private inline fun <T> decodeOrNull(
-        raw: String,
-        block: (String) -> T,
-    ): T? =
-        try {
-            block(raw)
-        } catch (_: SerializationException) {
-            null
-        } catch (_: IllegalArgumentException) {
-            null
-        }
 
     companion object {
         const val PROJECT_FILE_NAME: String = "project.json"

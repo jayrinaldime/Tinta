@@ -40,19 +40,19 @@ class DisplaysController(
     val uiState: StateFlow<DisplaysUiState> = _uiState.asStateFlow()
 
     private fun loadInitialState(): DisplaysUiState {
-        val displays = displayStore.listDisplays()
-        val active = displayStore.getActiveDisplay()
+        val snapshot = displayStore.readSnapshot()
         return DisplaysUiState(
-            savedDisplays = displays,
-            activeDisplay = active,
+            savedDisplays = snapshot.displays,
+            activeDisplay = snapshot.activeDisplay,
         )
     }
 
     fun refreshFromStore() {
+        val snapshot = displayStore.readSnapshot()
         _uiState.update { state ->
             state.copy(
-                savedDisplays = displayStore.listDisplays(),
-                activeDisplay = displayStore.getActiveDisplay(),
+                savedDisplays = snapshot.displays,
+                activeDisplay = snapshot.activeDisplay,
             )
         }
     }
@@ -107,7 +107,10 @@ class DisplaysController(
         batteryPercent: Int? = null,
         storedCount: Int? = null,
     ): DisplayProfile {
-        val existing = displayStore.listDisplays().firstOrNull { it.bleAddress == device.address }
+        val existing =
+            displayStore.listDisplays().firstOrNull {
+                it.bleAddress.equals(device.address, ignoreCase = true)
+            }
         val resolvedName =
             nickname?.trim()?.takeIf { it.isNotEmpty() }
                 ?: existing
@@ -208,7 +211,17 @@ class DisplaysController(
     }
 
     fun removeDisplay(displayId: String) {
+        val wasActive = _uiState.value.activeDisplay?.id == displayId
         displayStore.removeDisplay(displayId)
-        refreshFromStore()
+        val snapshot = displayStore.readSnapshot()
+        _uiState.update { state ->
+            state.copy(
+                savedDisplays = snapshot.displays,
+                activeDisplay = snapshot.activeDisplay,
+                isConnected = if (wasActive) false else state.isConnected,
+                isConnecting = if (wasActive) false else state.isConnecting,
+                statusMessage = if (wasActive) null else state.statusMessage,
+            )
+        }
     }
 }

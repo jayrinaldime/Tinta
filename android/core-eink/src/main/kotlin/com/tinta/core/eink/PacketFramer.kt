@@ -23,7 +23,8 @@ object PacketFramer {
         require(contentBytes > 0) { "contentBytes must be positive: $contentBytes" }
         if (rawBytes.isEmpty()) return emptyList()
 
-        val total = (rawBytes.size + contentBytes - 1) / contentBytes
+        val total = (rawBytes.size - 1) / contentBytes + 1
+        require(total <= 65_536) { "Payload requires $total packets, exceeding 16-bit sequence limit (65536)" }
         val packets = ArrayList<ByteArray>(total)
         for (seq in 0 until total) {
             val start = seq * contentBytes

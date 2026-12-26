@@ -1,6 +1,7 @@
 package com.tinta.feature.slideshow
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.tinta.core.model.DEFAULT_MAX_SLIDESHOW_SLOTS
 import com.tinta.core.model.DEFAULT_SWITCH_INTERVAL_SEC
 import com.tinta.core.model.MAX_SWITCH_INTERVAL_SEC
@@ -13,10 +14,13 @@ import com.tinta.core.model.clampSwitchInterval
 import com.tinta.core.model.newEntityId
 import com.tinta.core.storage.DraftManager
 import com.tinta.core.storage.ProjectRepository
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -101,6 +105,7 @@ object SwitchIntervalPresets {
 class SlideshowViewModel(
     private val projectRepository: ProjectRepository? = null,
     private val draftManager: DraftManager? = null,
+    private val ioDispatcher: CoroutineDispatcher? = null,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(SlideshowUiState())
     val uiState: StateFlow<SlideshowUiState> = _uiState.asStateFlow()
@@ -165,6 +170,7 @@ class SlideshowViewModel(
                 projectId = null,
                 slides = manager.loadDraftSlides(),
                 slideshow = manager.loadDraftSlideshow(),
+                maxActiveSlots = _uiState.value.maxActiveSlots,
                 orientation = _uiState.value.orientation,
             )
         }
@@ -195,15 +201,21 @@ class SlideshowViewModel(
         fromIndex: Int,
         toIndex: Int,
     ) {
-        val current = _uiState.value.slides
-        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) {
-            return
+        if (fromIndex == toIndex) return
+        var movedAny = false
+        _uiState.update { state ->
+            if (fromIndex !in state.slides.indices || toIndex !in state.slides.indices) {
+                return@update state
+            }
+            val next = state.slides.toMutableList()
+            val moved = next.removeAt(fromIndex)
+            next.add(toIndex, moved)
+            movedAny = true
+            state.copy(slides = next)
         }
-        val next = current.toMutableList()
-        val moved = next.removeAt(fromIndex)
-        next.add(toIndex, moved)
-        _uiState.update { it.copy(slides = next) }
-        persistSlideshow()
+        if (movedAny) {
+            persistSlideshow()
+        }
     }
 
     /**
@@ -225,30 +237,47 @@ class SlideshowViewModel(
                 draftManager?.slidesDir()
             }
 
-        val sourceExt = original.sourceFile.substringAfterLast('.', "jpg")
+        val sourceExt = original.sourceFile.substringAfterLast('.', "jpg").ifBlank { "jpg" }
         val newSourceFile = "$newId.$sourceExt"
         val newThumbFile = "$newId.thumb.png"
+        val createdFiles = mutableListOf<File>()
 
         if (slidesDir != null) {
             val origSrc = File(slidesDir, original.sourceFile)
             if (origSrc.isFile) {
-                runCatching { origSrc.copyTo(File(slidesDir, newSourceFile), overwrite = true) }
+                val dstSrc = File(slidesDir, newSourceFile)
+                val copied = runCatching { origSrc.copyTo(dstSrc, overwrite = true) }.isSuccess
+                if (!copied) {
+                    dstSrc.delete()
+                    return null
+                }
+                createdFiles += dstSrc
             }
             val origThumb = File(slidesDir, original.thumbFile)
             if (origThumb.isFile) {
-                runCatching { origThumb.copyTo(File(slidesDir, newThumbFile), overwrite = true) }
+                val dstThumb = File(slidesDir, newThumbFile)
+                if (runCatching { origThumb.copyTo(dstThumb, overwrite = true) }.isSuccess) {
+                    createdFiles += dstThumb
+                }
             }
         }
 
         val duplicatedImageLayers =
             original.imageLayers.map { layer ->
                 val newLayerId = newEntityId()
-                val ext = layer.assetFileName.substringAfterLast('.', "png")
-                val newAssetName = "overlay_$newLayerId.$ext"
+                val ext = layer.assetFileName.substringAfterLast('.', "png").ifBlank { "png" }
+                val newAssetName = "${ProjectRepository.OVERLAY_PREFIX}$newLayerId.$ext"
                 if (slidesDir != null) {
                     val origAsset = File(slidesDir, layer.assetFileName)
                     if (origAsset.isFile) {
-                        runCatching { origAsset.copyTo(File(slidesDir, newAssetName), overwrite = true) }
+                        val dstAsset = File(slidesDir, newAssetName)
+                        val copied = runCatching { origAsset.copyTo(dstAsset, overwrite = true) }.isSuccess
+                        if (!copied) {
+                            createdFiles.forEach { it.delete() }
+                            dstAsset.delete()
+                            return null
+                        }
+                        createdFiles += dstAsset
                     }
                 }
                 layer.copy(id = newLayerId, assetFileName = newAssetName)
@@ -281,15 +310,30 @@ class SlideshowViewModel(
     }
 
     /**
+     * Suspends on [ioDispatcher] (when configured) to duplicate [slideId] without blocking the UI thread.
+     */
+    suspend fun duplicateSlideAsync(slideId: String): SlideItem? {
+        val dispatcher = ioDispatcher
+        return if (dispatcher != null) {
+            withContext(dispatcher) { duplicateSlide(slideId) }
+        } else {
+            duplicateSlide(slideId)
+        }
+    }
+
+    /**
      * Removes the slide with [slideId] from the queue and deletes its files from storage.
      */
     fun deleteSlide(slideId: String) {
-        val state = _uiState.value
-        val next = state.slides.filterNot { it.id == slideId }
-        if (next.size == state.slides.size) {
-            return
-        }
+        var removed = false
+        var projectId: String? = null
         _uiState.update { current ->
+            val next = current.slides.filterNot { it.id == slideId }
+            if (next.size == current.slides.size) {
+                return@update current
+            }
+            removed = true
+            projectId = current.activeProjectId
             val nextFullscreen =
                 when {
                     current.fullscreenInitialIndex == null -> null
@@ -301,11 +345,16 @@ class SlideshowViewModel(
                 fullscreenInitialIndex = nextFullscreen,
             )
         }
-        val projectId = state.activeProjectId
-        if (projectId != null) {
-            projectRepository?.deleteSlide(projectId, slideId)
-        } else {
-            persistSlideshow()
+        if (!removed) return
+        val activeProject = projectId
+        val config = currentSlideshowConfig()
+        runStorageWrite {
+            if (activeProject != null) {
+                projectRepository?.deleteSlide(activeProject, slideId)
+            } else {
+                draftManager?.deleteDraftSlide(slideId)
+                draftManager?.updateDraftSlideshow(config)
+            }
         }
     }
 
@@ -388,10 +437,21 @@ class SlideshowViewModel(
                 slideOrder = state.slides.map { it.id },
             )
         val projectId = state.activeProjectId
-        if (projectId != null) {
-            projectRepository?.updateSlideshow(projectId, config)
+        runStorageWrite {
+            if (projectId != null) {
+                projectRepository?.updateSlideshow(projectId, config)
+            } else {
+                draftManager?.updateDraftSlideshow(config)
+            }
+        }
+    }
+
+    private fun runStorageWrite(block: () -> Unit) {
+        val dispatcher = ioDispatcher
+        if (dispatcher == null) {
+            block()
         } else {
-            draftManager?.updateDraftSlideshow(config)
+            viewModelScope.launch(dispatcher) { block() }
         }
     }
 }

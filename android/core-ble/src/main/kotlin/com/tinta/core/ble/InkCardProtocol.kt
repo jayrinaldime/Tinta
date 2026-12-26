@@ -10,6 +10,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 /**
  * Decoded response from `AC 20 CA` capability query on `inkcard-A0-6`.
@@ -40,11 +42,24 @@ data class InkCardCapabilities(
 }
 
 /**
+ * Structured error category for [BleProtocolException] so callers can distinguish retryable
+ * timeouts from terminal disconnects or firmware rejections without string matching.
+ */
+enum class BleErrorReason {
+    TIMEOUT,
+    DISCONNECTED,
+    REJECTED,
+    TRANSPORT_ERROR,
+    OTHER,
+}
+
+/**
  * Failure raised during BLE protocol exchange with an E-Ink display.
  */
 class BleProtocolException(
     message: String,
     cause: Throwable? = null,
+    val reason: BleErrorReason = BleErrorReason.OTHER,
 ) : RuntimeException(message, cause)
 
 /**
@@ -93,13 +108,17 @@ class InkCardProtocol(
      * Polls `AC 2F CA` until the display reports ready (`00`) or [timeoutMs] expires.
      */
     suspend fun waitUntilReady(timeoutMs: Long = readyTimeoutMs) {
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val mark = TimeSource.Monotonic.markNow()
+        val budget = timeoutMs.milliseconds
         while (true) {
-            val remaining = deadline - System.currentTimeMillis()
-            if (remaining <= 0L) {
-                throw BleProtocolException("The display stayed busy and did not become ready in time.")
+            val remainingMs = (budget - mark.elapsedNow()).inWholeMilliseconds
+            if (remainingMs <= 0L) {
+                throw BleProtocolException(
+                    message = "The display stayed busy and did not become ready in time.",
+                    reason = BleErrorReason.TIMEOUT,
+                )
             }
-            val perAttemptTimeout = minOf(commandTimeoutMs, remaining)
+            val perAttemptTimeout = minOf(commandTimeoutMs, remainingMs)
             val response =
                 try {
                     sendAndAwaitPrefix(
@@ -108,13 +127,14 @@ class InkCardProtocol(
                         timeoutMs = perAttemptTimeout,
                         label = "ready check",
                     )
-                } catch (_: BleProtocolException) {
-                    null
+                } catch (ex: BleProtocolException) {
+                    if (ex.reason == BleErrorReason.TIMEOUT) null else throw ex
                 }
             if (response != null && response.size >= 4 && response[3] == STATUS_OK) {
                 return
             }
-            val sleepMs = minOf(readyPollIntervalMs, (deadline - System.currentTimeMillis()).coerceAtLeast(0L))
+            val remainingAfter = (budget - mark.elapsedNow()).inWholeMilliseconds.coerceAtLeast(0L)
+            val sleepMs = minOf(readyPollIntervalMs, remainingAfter)
             if (sleepMs > 0L) {
                 delay(sleepMs)
             }
@@ -182,8 +202,11 @@ class InkCardProtocol(
      */
     suspend fun stopSlideshow() {
         val response = sendAndAwaitPrefix(CLEAR_CMD, CLEAR_CMD, commandTimeoutMs, "stop slideshow")
-        if (response.isEmpty() || response.last() != STATUS_OK) {
-            throw BleProtocolException("The display could not stop the slideshow right now.")
+        if (response.size < 4 || response[3] != STATUS_OK) {
+            throw BleProtocolException(
+                message = "The display could not stop the slideshow right now.",
+                reason = BleErrorReason.REJECTED,
+            )
         }
     }
 
@@ -195,12 +218,15 @@ class InkCardProtocol(
         val cmd = buildRenameCommand(newName)
         val response = sendAndAwaitPrefix(cmd, RENAME_PREFIX, commandTimeoutMs, "rename display")
         if (response.size < 4 || response[3] != STATUS_OK) {
-            throw BleProtocolException("The display rejected that name.")
+            throw BleProtocolException(
+                message = "The display rejected that name.",
+                reason = BleErrorReason.REJECTED,
+            )
         }
     }
 
     /**
-     * Sends `AC 22 CA 02 <hi> <lo>` with retry on timeout, failing immediately if rejected.
+     * Sends `AC 22 CA 02 <hi> <lo>` with retry on timeout, failing immediately if rejected or disconnected.
      */
     suspend fun setSlideshowInterval(intervalSec: Int) {
         val clamped = clampSwitchInterval(intervalSec)
@@ -217,13 +243,16 @@ class InkCardProtocol(
         repeat(intervalMaxAttempts.coerceAtLeast(1)) { attempt ->
             try {
                 val response = sendAndAwaitPrefix(cmd, INTERVAL_PREFIX, commandTimeoutMs, "set interval")
-                if (response.isNotEmpty() && response.last() == STATUS_OK) {
+                if (response.size >= 4 && response[3] == STATUS_OK) {
                     return
                 }
-                throw BleProtocolException("The display rejected the slideshow timing (${clamped}s).")
+                throw BleProtocolException(
+                    message = "The display rejected the slideshow timing (${clamped}s).",
+                    reason = BleErrorReason.REJECTED,
+                )
             } catch (ex: BleProtocolException) {
                 lastError = ex
-                if (ex.message?.contains("rejected") == true) {
+                if (ex.reason != BleErrorReason.TIMEOUT) {
                     throw ex
                 }
                 if (attempt < intervalMaxAttempts - 1 && intervalRetryDelayMs > 0L) {
@@ -248,23 +277,40 @@ class InkCardProtocol(
 
         val completion =
             coroutineScope {
+                // Subscribe before sending packets so 91 02 is never missed, but start the refresh
+                // timeout only after all packets have been transmitted.
                 val waiter =
                     async(start = CoroutineStart.UNDISPATCHED) {
-                        awaitPrefix(PROJECTION_RESULT_PREFIX, completionTimeoutMs, "display refresh")
+                        transport.notifications
+                            .filter { bytes ->
+                                diagnostics?.recordBytes("RX", bytes)
+                                bytes.startsWith(PROJECTION_RESULT_PREFIX)
+                            }.first()
                     }
-                packets.forEachIndexed { idx, packet ->
-                    transport.writeWithResponse(packet)
-                    if (idx == 0 || idx == packets.lastIndex) {
-                        diagnostics?.recordBytes("TX", packet, maxBytes = 12)
+                try {
+                    packets.forEachIndexed { idx, packet ->
+                        transport.writeWithResponse(packet)
+                        if (idx == 0 || idx == packets.lastIndex) {
+                            diagnostics?.recordBytes("TX", packet, maxBytes = 12)
+                        }
+                        onProgress((idx + 1).toFloat() / packets.size.toFloat())
                     }
-                    onProgress((idx + 1).toFloat() / packets.size.toFloat())
+                    // All packets sent; the display now physically flashes/refreshes its E-Ink screen (~22s).
+                    onRefreshing()
+                    withTimeoutOrNull(completionTimeoutMs) { waiter.await() }
+                        ?: throw BleProtocolException(
+                            message = "Timed out waiting for display refresh response.",
+                            reason = BleErrorReason.TIMEOUT,
+                        )
+                } finally {
+                    if (waiter.isActive) waiter.cancel()
                 }
-                // All packets sent; the display now physically flashes/refreshes its E-Ink screen (~22s).
-                onRefreshing()
-                waiter.await()
             }
         if (completion.size < 3 || completion[2] != STATUS_OK) {
-            throw BleProtocolException("The display reported an error while refreshing the image.")
+            throw BleProtocolException(
+                message = "The display reported an error while refreshing the image.",
+                reason = BleErrorReason.REJECTED,
+            )
         }
     }
 
@@ -302,7 +348,10 @@ class InkCardProtocol(
                         bytes.startsWith(prefix)
                     }.first()
             }
-        return frame ?: throw BleProtocolException("Timed out waiting for display $label response.")
+        return frame ?: throw BleProtocolException(
+            message = "Timed out waiting for display $label response.",
+            reason = BleErrorReason.TIMEOUT,
+        )
     }
 
     companion object {
@@ -326,12 +375,12 @@ class InkCardProtocol(
         private const val CMD_SUFFIX: Byte = 0xCA.toByte()
         private const val STATUS_OK: Byte = 0x00.toByte()
 
-        val CAPABILITY_PREFIX: ByteArray = byteArrayOf(CMD_PREFIX, CMD_CAPABILITY, CMD_SUFFIX)
-        val CLEAR_CMD: ByteArray = byteArrayOf(CMD_PREFIX, CMD_CLEAR, CMD_SUFFIX)
-        val INTERVAL_PREFIX: ByteArray = byteArrayOf(CMD_PREFIX, CMD_INTERVAL, CMD_SUFFIX)
-        val READY_QUERY_CMD: ByteArray = byteArrayOf(CMD_PREFIX, CMD_READY, CMD_SUFFIX)
-        val RENAME_PREFIX: ByteArray = byteArrayOf(CMD_PREFIX, CMD_RENAME, CMD_SUFFIX)
-        val PROJECTION_RESULT_PREFIX: ByteArray = byteArrayOf(0x91.toByte(), 0x02.toByte())
+        internal val CAPABILITY_PREFIX: ByteArray = byteArrayOf(CMD_PREFIX, CMD_CAPABILITY, CMD_SUFFIX)
+        internal val CLEAR_CMD: ByteArray = byteArrayOf(CMD_PREFIX, CMD_CLEAR, CMD_SUFFIX)
+        internal val INTERVAL_PREFIX: ByteArray = byteArrayOf(CMD_PREFIX, CMD_INTERVAL, CMD_SUFFIX)
+        internal val READY_QUERY_CMD: ByteArray = byteArrayOf(CMD_PREFIX, CMD_READY, CMD_SUFFIX)
+        internal val RENAME_PREFIX: ByteArray = byteArrayOf(CMD_PREFIX, CMD_RENAME, CMD_SUFFIX)
+        internal val PROJECTION_RESULT_PREFIX: ByteArray = byteArrayOf(0x91.toByte(), 0x02.toByte())
 
         /**
          * Builds the 15-byte `AC 30 CA 0B <11 UTF-8 bytes>` hardware rename command,
@@ -341,7 +390,7 @@ class InkCardProtocol(
             val trimmed = name.trim()
             val nameBytes = trimmed.encodeToByteArray()
             require(nameBytes.isNotEmpty() && nameBytes.size <= MAX_BLE_NAME_BYTES) {
-                "Display name must be 1 to $MAX_BLE_NAME_BYTES characters."
+                "Display name must be 1 to $MAX_BLE_NAME_BYTES UTF-8 bytes."
             }
             val packet = ByteArray(4 + MAX_BLE_NAME_BYTES) { 0x20.toByte() }
             packet[0] = CMD_PREFIX

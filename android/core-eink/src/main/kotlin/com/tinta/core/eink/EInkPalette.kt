@@ -71,17 +71,15 @@ object EInkPalette {
         weighted: Boolean = false,
     ): Int {
         var bestIndex = 0
-        var bestDist = Double.POSITIVE_INFINITY
+        var bestDist = Long.MAX_VALUE
         for (i in palette.indices) {
-            val pr = palette[i][0]
-            val pg = palette[i][1]
-            val pb = palette[i][2]
-            val dr = (r - pr).toDouble()
-            val dg = (g - pg).toDouble()
-            val db = (b - pb).toDouble()
+            val rgb = palette[i]
+            val dr = (r - rgb[0]).toLong()
+            val dg = (g - rgb[1]).toLong()
+            val db = (b - rgb[2]).toLong()
             val dist =
                 if (weighted) {
-                    0.3 * dr * dr + 0.59 * dg * dg + 0.11 * db * db
+                    30L * dr * dr + 59L * dg * dg + 11L * db * db
                 } else {
                     dr * dr + dg * dg + db * db
                 }
@@ -92,6 +90,61 @@ object EInkPalette {
         }
         return bestIndex
     }
+
+    /**
+     * Strictly parses `#RGB`, `#RRGGBB`, or `#AARRGGBB` (with or without leading `#`) into a
+     * packed opaque ARGB int (`0xFFRRGGBB`). Rejects leading signs and malformed characters,
+     * falling back to solid white (`0xFFFFFFFF`).
+     */
+    fun parseHexToArgb(hex: String): Int {
+        val cleaned = hex.trim().removePrefix("#")
+        return when (cleaned.length) {
+            3 -> {
+                val r = cleaned[0].digitToIntOrNull(16) ?: return WHITE_ARGB
+                val g = cleaned[1].digitToIntOrNull(16) ?: return WHITE_ARGB
+                val b = cleaned[2].digitToIntOrNull(16) ?: return WHITE_ARGB
+                packArgb((r shl 4) or r, (g shl 4) or g, (b shl 4) or b)
+            }
+
+            6 -> {
+                val r = parseHexByte(cleaned, 0) ?: return WHITE_ARGB
+                val g = parseHexByte(cleaned, 2) ?: return WHITE_ARGB
+                val b = parseHexByte(cleaned, 4) ?: return WHITE_ARGB
+                packArgb(r, g, b)
+            }
+
+            8 -> {
+                // Validate alpha digits too so malformed 8-char strings fall back consistently.
+                parseHexByte(cleaned, 0) ?: return WHITE_ARGB
+                val r = parseHexByte(cleaned, 2) ?: return WHITE_ARGB
+                val g = parseHexByte(cleaned, 4) ?: return WHITE_ARGB
+                val b = parseHexByte(cleaned, 6) ?: return WHITE_ARGB
+                packArgb(r, g, b)
+            }
+
+            else -> WHITE_ARGB
+        }
+    }
+
+    /**
+     * Strictly parses `#RGB`, `#RRGGBB`, or `#AARRGGBB` into `[r, g, b]` in `0..255`.
+     * Falls back to white (`[255, 255, 255]`) on malformed input.
+     */
+    fun parseHexToRgb(hex: String): IntArray {
+        val argb = parseHexToArgb(hex)
+        return intArrayOf(argbRed(argb), argbGreen(argb), argbBlue(argb))
+    }
+
+    private fun parseHexByte(
+        s: String,
+        offset: Int,
+    ): Int? {
+        val hi = s[offset].digitToIntOrNull(16) ?: return null
+        val lo = s[offset + 1].digitToIntOrNull(16) ?: return null
+        return (hi shl 4) or lo
+    }
+
+    private const val WHITE_ARGB: Int = 0xFFFFFFFF.toInt()
 
     /**
      * Maps a hex color string (e.g. `"#FF8800"`, `"#F80"`, or `"FF8800"`) to the nearest
@@ -105,37 +158,8 @@ object EInkPalette {
         hex: String,
         simulatePhysical: Boolean = true,
     ): Int {
-        val cleaned = hex.trim().removePrefix("#")
-        val parsed =
-            when (cleaned.length) {
-                3 -> {
-                    val r = cleaned[0].digitToInt(16)
-                    val g = cleaned[1].digitToInt(16)
-                    val b = cleaned[2].digitToInt(16)
-                    intArrayOf((r shl 4) or r, (g shl 4) or g, (b shl 4) or b)
-                }
-
-                6 -> {
-                    intArrayOf(
-                        cleaned.substring(0, 2).toInt(16),
-                        cleaned.substring(2, 4).toInt(16),
-                        cleaned.substring(4, 6).toInt(16),
-                    )
-                }
-
-                8 -> {
-                    intArrayOf(
-                        cleaned.substring(2, 4).toInt(16),
-                        cleaned.substring(4, 6).toInt(16),
-                        cleaned.substring(6, 8).toInt(16),
-                    )
-                }
-
-                else -> {
-                    intArrayOf(255, 255, 255)
-                }
-            }
-        val idx = nearestIndex(SRGB_RGB, parsed[0], parsed[1], parsed[2], weighted = false)
+        val argb = parseHexToArgb(hex)
+        val idx = nearestIndex(SRGB_RGB, argbRed(argb), argbGreen(argb), argbBlue(argb), weighted = false)
         val out = if (simulatePhysical) CALIBRATED_RGB[idx] else SRGB_RGB[idx]
         return packArgb(out[0], out[1], out[2])
     }

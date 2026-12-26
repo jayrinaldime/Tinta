@@ -77,7 +77,7 @@ fun TextOverlayControls(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var activePickerTarget by remember { mutableStateOf<TextColorTarget?>(null) }
+    var activePickerTarget by remember(layer.id) { mutableStateOf<TextColorTarget?>(null) }
     val fillPreviewArgb = EInkPalette.mapHexToNearestPigment(layer.colorHex, simulatePhysical = true)
     val isDarkFill =
         android.graphics.Color.red(fillPreviewArgb) +

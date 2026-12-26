@@ -29,7 +29,22 @@ sealed interface UploadPayload {
         val packedSlides: List<ByteArray>,
         val intervalSec: Int,
         val maxSlides: Int = DEFAULT_MAX_SLIDESHOW_SLOTS,
-    ) : UploadPayload
+    ) : UploadPayload {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Slideshow) return false
+            if (intervalSec != other.intervalSec || maxSlides != other.maxSlides) return false
+            if (packedSlides.size != other.packedSlides.size) return false
+            return packedSlides.indices.all { i -> packedSlides[i].contentEquals(other.packedSlides[i]) }
+        }
+
+        override fun hashCode(): Int {
+            var result = packedSlides.fold(1) { acc, bytes -> 31 * acc + bytes.contentHashCode() }
+            result = 31 * result + intervalSec
+            result = 31 * result + maxSlides
+            return result
+        }
+    }
 
     data class ClearDisplay(
         val whitePackedBytes: ByteArray,
@@ -308,7 +323,12 @@ class MultiDisplayUploadCoordinator(
                             else -> "Uploaded to $targetLabel."
                         }
                     } else {
-                        "Uploaded to all ${succeeded.size} displays."
+                        when (payload) {
+                            is UploadPayload.ClearDisplay -> "Cleared all ${succeeded.size} displays."
+                            is UploadPayload.PlayStoredSlideshow ->
+                                "Started slideshow on all ${succeeded.size} displays."
+                            else -> "Uploaded to all ${succeeded.size} displays."
+                        }
                     }
                 emit(
                     UploadState.Completed(
@@ -332,10 +352,16 @@ class MultiDisplayUploadCoordinator(
 
             else -> {
                 val failedNames = failed.map { it.first.displayIdentity().primaryTitle }
+                val verb =
+                    when (payload) {
+                        is UploadPayload.ClearDisplay -> "Cleared"
+                        is UploadPayload.PlayStoredSlideshow -> "Started slideshow on"
+                        else -> "Uploaded to"
+                    }
                 emit(
                     UploadState.Completed(
                         summary =
-                            "Uploaded to ${succeeded.size} of ${displays.size} displays. " +
+                            "$verb ${succeeded.size} of ${displays.size} displays. " +
                                 "Couldn't reach: ${failedNames.joinToString(", ")}.",
                         succeededCount = succeeded.size,
                         failedDisplays = failedNames,
@@ -353,7 +379,7 @@ class MultiDisplayUploadCoordinator(
     suspend fun stopSlideshow(display: DisplayProfile) {
         val displayLabel = display.displayIdentity().primaryTitle
         val address =
-            display.bleAddress
+            display.bleAddress?.takeIf { it.isNotBlank() }
                 ?: throw BleProtocolException("Connect $displayLabel over Bluetooth first.")
         val transport = transportFactory.create()
         emit(UploadState.Connecting(displayLabel))
@@ -389,10 +415,11 @@ class MultiDisplayUploadCoordinator(
     ): InkCardCapabilities {
         val displayLabel = display.displayIdentity().primaryTitle
         val address =
-            display.bleAddress
+            display.bleAddress?.takeIf { it.isNotBlank() }
                 ?: throw BleProtocolException("Connect $displayLabel over Bluetooth first.")
         val transport = transportFactory.create()
         emit(UploadState.Connecting(displayLabel))
+        var alreadyDisconnected = false
         try {
             transport.connect(address)
             val protocol = protocolFactory(transport)
@@ -408,6 +435,7 @@ class MultiDisplayUploadCoordinator(
                         emit(UploadState.Refreshing(displayName = displayLabel))
                     },
                 )
+            alreadyDisconnected = true
             withContext(NonCancellable) {
                 runCatching { transport.disconnect() }
             }
@@ -426,8 +454,10 @@ class MultiDisplayUploadCoordinator(
             emit(UploadState.Failed(ex.message ?: "Could not clear $displayLabel."))
             throw ex
         } finally {
-            withContext(NonCancellable) {
-                runCatching { transport.disconnect() }
+            if (!alreadyDisconnected) {
+                withContext(NonCancellable) {
+                    runCatching { transport.disconnect() }
+                }
             }
         }
     }
@@ -441,7 +471,7 @@ class MultiDisplayUploadCoordinator(
     ) {
         val displayLabel = display.displayIdentity().primaryTitle
         val address =
-            display.bleAddress
+            display.bleAddress?.takeIf { it.isNotBlank() }
                 ?: throw BleProtocolException("Connect $displayLabel over Bluetooth first.")
         val transport = transportFactory.create()
         emit(UploadState.Connecting(displayLabel))
@@ -449,7 +479,11 @@ class MultiDisplayUploadCoordinator(
             transport.connect(address)
             val protocol = protocolFactory(transport)
             // Wake the display's command session (matches official app handshake) before renaming.
-            runCatching { protocol.queryCapabilities() }
+            try {
+                protocol.queryCapabilities()
+            } catch (_: BleProtocolException) {
+                // Ignore wake-up query timeout; proceed to rename.
+            }
             protocol.renameDevice(newName)
             emit(
                 UploadState.Completed(
