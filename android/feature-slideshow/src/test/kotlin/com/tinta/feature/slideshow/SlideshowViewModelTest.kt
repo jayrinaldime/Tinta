@@ -107,6 +107,30 @@ class SlideshowViewModelTest {
     }
 
     @Test
+    fun `duplicating a slide inserts an independent copy right after the original`() {
+        val repo = ProjectRepository(tempFolder.newFolder("projects-duplicate"))
+        val project = repo.createProject("Memes")
+        val slides = makeSlides(3)
+        slides.forEach { repo.saveSlide(project.id, it) }
+
+        val vm = SlideshowViewModel(projectRepository = repo)
+        vm.refreshFromStorage(project.id)
+
+        val copy = vm.duplicateSlide("slide-2")
+        assertTrue(copy != null)
+        val copyId = copy!!.id
+        assertTrue(copyId != "slide-2")
+        assertEquals(4, vm.uiState.value.totalCount)
+        val expectedOrder = listOf("slide-1", "slide-2", copyId, "slide-3")
+        assertEquals(
+            expectedOrder,
+            vm.uiState.value.slides
+                .map { it.id },
+        )
+        assertEquals(expectedOrder, repo.loadProject(project.id)!!.slideshow.slideOrder)
+    }
+
+    @Test
     fun `formatDurationShort renders human friendly intervals`() {
         assertEquals("30s", SwitchIntervalPresets.formatDurationShort(30))
         assertEquals("5m", SwitchIntervalPresets.formatDurationShort(300))

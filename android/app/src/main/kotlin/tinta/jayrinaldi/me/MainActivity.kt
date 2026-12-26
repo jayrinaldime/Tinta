@@ -19,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -113,8 +114,8 @@ import tinta.jayrinaldi.me.ui.ProjectNameDialog
 import tinta.jayrinaldi.me.ui.ReviewAndUploadSheet
 import tinta.jayrinaldi.me.ui.SavedProjectsSheet
 import tinta.jayrinaldi.me.ui.SplashOverlay
-import tinta.jayrinaldi.me.ui.TintaBottomNavBar
 import tinta.jayrinaldi.me.ui.TintaTab
+import tinta.jayrinaldi.me.ui.TintaTopTabBar
 import tinta.jayrinaldi.me.ui.theme.ThemeMode
 import tinta.jayrinaldi.me.ui.theme.TintaTheme
 import java.io.File
@@ -124,6 +125,7 @@ import android.graphics.Color as AndroidColor
 private enum class UploadMode {
     SINGLE_STUDIO,
     SLIDESHOW_QUEUE,
+    PLAY_STORED_SLIDESHOW,
     COLOR_TEST_CARD,
     CLEAR_DISPLAY,
 }
@@ -244,9 +246,17 @@ private fun TintaAppShell(
     ) {
         runCatching {
             dest.parentFile?.mkdirs()
-            val targetW = 160
-            val targetH = ((bitmap.height.toFloat() / bitmap.width.coerceAtLeast(1)) * targetW).toInt().coerceAtLeast(1)
-            val scaled = bitmap.scale(targetW, targetH, filter = true)
+            val targetShortEdge = 276
+            val shortEdge = minOf(bitmap.width, bitmap.height).coerceAtLeast(1)
+            val scaled =
+                if (shortEdge <= targetShortEdge) {
+                    bitmap
+                } else {
+                    val scale = targetShortEdge.toFloat() / shortEdge
+                    val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                    val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                    bitmap.scale(targetW, targetH, filter = false)
+                }
             FileOutputStream(dest).use { out ->
                 scaled.compress(Bitmap.CompressFormat.PNG, 90, out)
             }
@@ -277,28 +287,116 @@ private fun TintaAppShell(
         }
     }
 
-    fun refreshQueueThumbnails(projectId: String?) {
-        val slides = slideshowViewModel.uiState.value.slides
+    suspend fun renderFullSlidePreview(
+        projectId: String?,
+        slide: SlideItem,
+        fallbackOrientation: ProjectOrientation,
+        previewScaleDivisor: Int = 1,
+    ): Bitmap? {
+        val slideOrientation = slide.effectiveOrientation(fallbackOrientation)
+        val currentStudioSlide = studioState.slide
+        val currentRendered = renderedResult
+        if (
+            previewScaleDivisor == 1 &&
+            currentStudioSlide != null &&
+            currentStudioSlide == slide &&
+            studioState.orientation == slideOrientation &&
+            currentRendered != null
+        ) {
+            return currentRendered.previewBitmap
+        }
+        val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
+        val targetWidth = spec.logicalWidth(slideOrientation)
+        val targetHeight = spec.logicalHeight(slideOrientation)
         val dir = activeSlidesDir(projectId)
-        scope.launch {
-            val loaded =
-                withContext(Dispatchers.IO) {
-                    buildMap<String, Bitmap> {
-                        slides.forEach { slide ->
-                            val thumbFile = File(dir, slide.thumbFile)
-                            val bmp =
-                                if (thumbFile.isFile) {
-                                    BitmapFactory.decodeFile(thumbFile.absolutePath)
-                                } else {
-                                    val src = File(dir, slide.sourceFile)
-                                    if (src.isFile) BitmapFactory.decodeFile(src.absolutePath) else null
-                                }
-                            if (bmp != null) put(slide.id, bmp)
+        return withContext(Dispatchers.Default) {
+            val source =
+                if (slide.usesPhotoBackground) {
+                    val srcFile = File(dir, slide.sourceFile)
+                    if (!srcFile.isFile) return@withContext null
+                    BitmapFactory.decodeFile(srcFile.absolutePath) ?: return@withContext null
+                } else {
+                    null
+                }
+            val slideOverlays =
+                buildMap<String, Bitmap> {
+                    slide.imageLayers.forEach { img ->
+                        val file = File(dir, img.assetFileName)
+                        if (file.isFile) {
+                            val decoded = BitmapFactory.decodeFile(file.absolutePath)
+                            if (decoded != null) put(img.assetFileName, decoded)
                         }
                     }
                 }
+            try {
+                EInkPreviewRenderer
+                    .render(
+                        context = context,
+                        source = source,
+                        transform = slide.transform,
+                        adjustments = slide.adjustments,
+                        textLayers = slide.textLayers,
+                        background = slide.effectiveBackground,
+                        imageLayers = slide.imageLayers,
+                        shapeLayers = slide.shapeLayers,
+                        overlayBitmaps = slideOverlays,
+                        targetWidth = targetWidth,
+                        targetHeight = targetHeight,
+                        previewScaleDivisor = previewScaleDivisor,
+                    ).previewBitmap
+            } finally {
+                slideOverlays.values.forEach { it.recycle() }
+                source?.recycle()
+            }
+        }
+    }
+
+    fun refreshQueueThumbnails(projectId: String?) {
+        val slides = slideshowViewModel.uiState.value.slides
+        val fallbackOrientation = slideshowViewModel.uiState.value.orientation
+        val dir = activeSlidesDir(projectId)
+        scope.launch {
+            val (loaded, slidesToUpgrade) =
+                withContext(Dispatchers.IO) {
+                    val map = mutableMapOf<String, Bitmap>()
+                    val upgrade = mutableListOf<SlideItem>()
+                    slides.forEach { slide ->
+                        val thumbFile = File(dir, slide.thumbFile)
+                        val bmp =
+                            if (thumbFile.isFile) {
+                                BitmapFactory.decodeFile(thumbFile.absolutePath)
+                            } else {
+                                null
+                            }
+                        if (bmp != null) {
+                            map[slide.id] = bmp
+                            if (minOf(bmp.width, bmp.height) < 276) {
+                                upgrade.add(slide)
+                            }
+                        } else {
+                            upgrade.add(slide)
+                        }
+                    }
+                    map to upgrade
+                }
             queueThumbnails.clear()
             queueThumbnails.putAll(loaded)
+
+            // Upgrade missing or legacy 160px thumbnails to crisp E-Ink-rendered grid previews.
+            slidesToUpgrade.forEach { slide ->
+                if (slideshowViewModel.uiState.value.activeProjectId != projectId) return@forEach
+                val rendered =
+                    renderFullSlidePreview(
+                        projectId = projectId,
+                        slide = slide,
+                        fallbackOrientation = fallbackOrientation,
+                        previewScaleDivisor = 2,
+                    ) ?: return@forEach
+                withContext(Dispatchers.IO) {
+                    writeThumbnailFile(rendered, File(dir, slide.thumbFile))
+                }
+                queueThumbnails[slide.id] = rendered
+            }
         }
     }
 
@@ -347,66 +445,6 @@ private fun TintaAppShell(
         }
     }
 
-    fun regenerateProjectThumbnails(
-        projectId: String?,
-        orientation: ProjectOrientation,
-    ) {
-        val slides = slideshowViewModel.uiState.value.slides
-        if (slides.isEmpty()) return
-        val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
-        val logicalW = spec.logicalWidth(orientation)
-        val logicalH = spec.logicalHeight(orientation)
-        val dir = activeSlidesDir(projectId)
-        scope.launch {
-            val updatedThumbs =
-                withContext(Dispatchers.IO) {
-                    buildMap<String, Bitmap> {
-                        slides.forEach { slide ->
-                            val src =
-                                if (slide.usesPhotoBackground) {
-                                    val srcFile = File(dir, slide.sourceFile)
-                                    if (srcFile.isFile) BitmapFactory.decodeFile(srcFile.absolutePath) else null
-                                } else {
-                                    null
-                                }
-                            if (src == null && slide.usesPhotoBackground) return@forEach
-                            val slideOverlayBitmaps =
-                                buildMap<String, Bitmap> {
-                                    slide.imageLayers.forEach { img ->
-                                        val file = File(dir, img.assetFileName)
-                                        if (file.isFile) {
-                                            val bmp = BitmapFactory.decodeFile(file.absolutePath)
-                                            if (bmp != null) put(img.assetFileName, bmp)
-                                        }
-                                    }
-                                }
-                            val rendered =
-                                EInkPreviewRenderer.render(
-                                    context = context,
-                                    source = src,
-                                    transform = slide.transform,
-                                    adjustments = slide.adjustments,
-                                    textLayers = slide.textLayers,
-                                    background = slide.effectiveBackground,
-                                    imageLayers = slide.imageLayers,
-                                    shapeLayers = slide.shapeLayers,
-                                    overlayBitmaps = slideOverlayBitmaps,
-                                    targetWidth = logicalW,
-                                    targetHeight = logicalH,
-                                    previewScaleDivisor = 2,
-                                )
-                            slideOverlayBitmaps.values.forEach { it.recycle() }
-                            src?.recycle()
-                            writeThumbnailFile(rendered.previewBitmap, File(dir, slide.thumbFile))
-                            put(slide.id, rendered.previewBitmap)
-                        }
-                    }
-                }
-            queueThumbnails.putAll(updatedThumbs)
-            refreshProjectsList()
-        }
-    }
-
     fun importOverlayUriIntoStudio(uri: Uri) {
         scope.launch {
             val projectId = studioState.activeProjectId
@@ -432,37 +470,76 @@ private fun TintaAppShell(
         }
     }
 
-    fun importSingleUriIntoStudio(uri: Uri) {
+    fun importSingleUriIntoStudio(
+        uri: Uri,
+        replaceExisting: Boolean = true,
+    ) {
         scope.launch {
             val projectId = studioState.activeProjectId
-            val slideId = newEntityId()
+            val existingSlide = if (replaceExisting) studioViewModel.uiState.value.slide else null
+            val slideId = existingSlide?.id ?: newEntityId()
+            val sourceFileName = existingSlide?.sourceFile?.ifBlank { "$slideId.jpg" } ?: "$slideId.jpg"
+            val thumbFileName = existingSlide?.thumbFile?.ifBlank { "$slideId.thumb.png" } ?: "$slideId.thumb.png"
             val dir = activeSlidesDir(projectId)
-            val sourceFile = File(dir, "$slideId.jpg")
-            val thumbFile = File(dir, "$slideId.thumb.png")
+            val sourceFile = File(dir, sourceFileName)
+            val thumbFile = File(dir, thumbFileName)
             val copied =
                 withContext(Dispatchers.IO) {
-                    runCatching {
-                        val result = imageCopier.copyFromUri(uri, sourceFile)
-                        val decoded = BitmapFactory.decodeFile(result.file.absolutePath)
-                        if (decoded != null) {
-                            writeThumbnailFile(decoded, thumbFile)
-                        }
-                        Triple(result, decoded, thumbFile)
-                    }.getOrNull()
+                    val tempFile = if (existingSlide != null) File(dir, "$slideId.tmp.jpg") else sourceFile
+                    val resultPair =
+                        runCatching {
+                            val result = imageCopier.copyFromUri(uri, tempFile)
+                            val decoded = BitmapFactory.decodeFile(result.file.absolutePath)
+                            if (decoded != null) {
+                                if (tempFile != sourceFile) {
+                                    if (!tempFile.renameTo(sourceFile)) {
+                                        tempFile.copyTo(sourceFile, overwrite = true)
+                                        tempFile.delete()
+                                    }
+                                } else {
+                                    writeThumbnailFile(decoded, thumbFile)
+                                }
+                            } else if (tempFile != sourceFile) {
+                                tempFile.delete()
+                            }
+                            Triple(result, decoded, thumbFile)
+                        }.getOrNull()
+                    if (resultPair == null && tempFile != sourceFile) {
+                        tempFile.delete()
+                    }
+                    resultPair
                 }
             if (copied != null) {
                 val (info, decoded, _) = copied
                 if (decoded != null) {
                     sourceBitmap = decoded
                     val slide =
-                        studioViewModel.startWithNewPhoto(
-                            label = "Artwork",
-                            sourceWidth = info.width,
-                            sourceHeight = info.height,
-                            slideId = slideId,
-                        )
-                    slideshowViewModel.upsertSlide(slide)
-                    refreshQueueThumbnails(projectId)
+                        if (existingSlide != null) {
+                            studioViewModel.replaceBackgroundPhoto(
+                                sourceWidth = info.width,
+                                sourceHeight = info.height,
+                                sourceFile = sourceFileName,
+                                thumbFile = thumbFileName,
+                            )
+                        } else {
+                            studioViewModel.startWithNewPhoto(
+                                label = "Artwork",
+                                sourceWidth = info.width,
+                                sourceHeight = info.height,
+                                slideId = slideId,
+                                sourceFile = sourceFileName,
+                                thumbFile = thumbFileName,
+                            )
+                        }
+                    val isAlreadyInSlideshow =
+                        slideshowViewModel.uiState.value.slides
+                            .any { it.id == slide.id }
+                    if (existingSlide == null || isAlreadyInSlideshow) {
+                        slideshowViewModel.upsertSlide(slide)
+                    }
+                    if (existingSlide == null) {
+                        refreshQueueThumbnails(projectId)
+                    }
                     selectedTab = TintaTab.STUDIO
                 } else {
                     snackbarHostState.showSnackbar("Could not decode that image.")
@@ -478,25 +555,44 @@ private fun TintaAppShell(
         scope.launch {
             val projectId = slideshowState.activeProjectId ?: studioState.activeProjectId
             val dir = activeSlidesDir(projectId)
+            val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
+            val defaultOrientation = slideshowState.orientation
             val importedSlides =
-                withContext(Dispatchers.IO) {
+                withContext(Dispatchers.Default) {
                     uris.mapIndexedNotNull { idx, uri ->
                         runCatching {
                             val slideId = newEntityId()
                             val sourceFile = File(dir, "$slideId.jpg")
                             val thumbFile = File(dir, "$slideId.thumb.png")
                             val info = imageCopier.copyFromUri(uri, sourceFile)
+                            val slide =
+                                SlideItem(
+                                    id = slideId,
+                                    label = "Photo ${idx + 1}",
+                                    sourceWidth = info.width,
+                                    sourceHeight = info.height,
+                                )
                             val decoded = BitmapFactory.decodeFile(info.file.absolutePath)
                             if (decoded != null) {
-                                writeThumbnailFile(decoded, thumbFile)
+                                val slideOrientation = slide.effectiveOrientation(defaultOrientation)
+                                val rendered =
+                                    EInkPreviewRenderer.render(
+                                        context = context,
+                                        source = decoded,
+                                        transform = slide.transform,
+                                        adjustments = slide.adjustments,
+                                        textLayers = slide.textLayers,
+                                        background = slide.effectiveBackground,
+                                        targetWidth = spec.logicalWidth(slideOrientation),
+                                        targetHeight = spec.logicalHeight(slideOrientation),
+                                        previewScaleDivisor = 2,
+                                    )
+                                writeThumbnailFile(rendered.previewBitmap, thumbFile)
+                                rendered.previewBitmap.recycle()
+                                rendered.originalCroppedBitmap.recycle()
                                 decoded.recycle()
                             }
-                            SlideItem(
-                                id = slideId,
-                                label = "Photo ${idx + 1}",
-                                sourceWidth = info.width,
-                                sourceHeight = info.height,
-                            )
+                            slide
                         }.getOrNull()
                     }
                 }
@@ -612,7 +708,7 @@ private fun TintaAppShell(
         val req = pendingShare ?: return@LaunchedEffect
         onShareHandled()
         if (req.isSingle) {
-            importSingleUriIntoStudio(req.uris.first())
+            importSingleUriIntoStudio(req.uris.first(), replaceExisting = false)
         } else {
             importMultipleUrisIntoSlideshow(req.uris)
         }
@@ -734,9 +830,9 @@ private fun TintaAppShell(
             return
         }
         val spec = targetDisplay.spec
-        val orientation = studioState.orientation
-        val logicalW = spec.logicalWidth(orientation)
-        val logicalH = spec.logicalHeight(orientation)
+        val studioBaseOrientation =
+            studioState.slide?.effectiveOrientation(studioState.orientation) ?: studioState.orientation
+        val studioUploadOrientation = targetDisplay.preferredUploadOrientation(studioBaseOrientation)
         scope.launch {
             val payload =
                 withContext(Dispatchers.Default) {
@@ -744,7 +840,7 @@ private fun TintaAppShell(
                         UploadMode.SINGLE_STUDIO -> {
                             val rendered = renderedResult ?: return@withContext null
                             UploadPayload.SingleImage(
-                                rendered.packForHardware(spec.width, spec.height, orientation),
+                                rendered.packForHardware(spec.width, spec.height, studioUploadOrientation),
                             )
                         }
 
@@ -753,6 +849,11 @@ private fun TintaAppShell(
                             val activeSlides = slideshowState.slides.activeSlidesForUpload(spec.maxSlideshowSlots)
                             val packedList =
                                 activeSlides.mapNotNull { slide ->
+                                    val slideBaseOrientation = slide.effectiveOrientation(slideshowState.orientation)
+                                    val slideUploadOrientation =
+                                        targetDisplay.preferredUploadOrientation(slideBaseOrientation)
+                                    val slideLogicalW = spec.logicalWidth(slideUploadOrientation)
+                                    val slideLogicalH = spec.logicalHeight(slideUploadOrientation)
                                     val bmp =
                                         if (slide.usesPhotoBackground) {
                                             val srcFile = File(dir, slide.sourceFile)
@@ -782,12 +883,12 @@ private fun TintaAppShell(
                                             imageLayers = slide.imageLayers,
                                             shapeLayers = slide.shapeLayers,
                                             overlayBitmaps = slideOverlayBitmaps,
-                                            targetWidth = logicalW,
-                                            targetHeight = logicalH,
+                                            targetWidth = slideLogicalW,
+                                            targetHeight = slideLogicalH,
                                         )
                                     slideOverlayBitmaps.values.forEach { it.recycle() }
                                     bmp?.recycle()
-                                    rendered.packForHardware(spec.width, spec.height, orientation)
+                                    rendered.packForHardware(spec.width, spec.height, slideUploadOrientation)
                                 }
                             if (packedList.isEmpty()) {
                                 null
@@ -797,6 +898,12 @@ private fun TintaAppShell(
                                     intervalSec = slideshowState.switchIntervalSec,
                                 )
                             }
+                        }
+
+                        UploadMode.PLAY_STORED_SLIDESHOW -> {
+                            UploadPayload.PlayStoredSlideshow(
+                                intervalSec = slideshowState.switchIntervalSec,
+                            )
                         }
 
                         UploadMode.COLOR_TEST_CARD -> {
@@ -949,47 +1056,68 @@ private fun TintaAppShell(
                 containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
-                    Row(
+                    val isInFocusedMode =
+                        selectedTab == TintaTab.STUDIO && studioState.isFocusedMode
+                    Column(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
                                 .background(MaterialTheme.colorScheme.background)
-                                .statusBarsPadding()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                                .statusBarsPadding(),
                     ) {
                         Row(
                             modifier =
                                 Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        refreshProjectsList()
-                                        showProjectsSheet = true
-                                    }.padding(horizontal = 6.dp, vertical = 4.dp),
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = activeProjectName ?: "Tinta",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = "Open saved projects",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            refreshProjectsList()
+                                            showProjectsSheet = true
+                                        }.padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = activeProjectName ?: "Tinta",
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Open saved projects",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            DisplayPill(
+                                activeDisplay = displaysState.activeDisplay,
+                                isConnected = displaysState.isConnected,
+                                onClick = { showDisplaysSheet = true },
                             )
                         }
-                        DisplayPill(
-                            activeDisplay = displaysState.activeDisplay,
-                            isConnected = displaysState.isConnected,
-                            onClick = { showDisplaysSheet = true },
-                        )
+                        if (!isInFocusedMode) {
+                            TintaTopTabBar(
+                                selectedTab = selectedTab,
+                                slideshowCount = slideshowState.totalCount,
+                                onSelectTab = { tab ->
+                                    if (tab == TintaTab.SLIDESHOW) {
+                                        slideshowViewModel.refreshFromStorage(studioState.activeProjectId)
+                                        refreshQueueThumbnails(studioState.activeProjectId)
+                                    }
+                                    selectedTab = tab
+                                },
+                            )
+                        }
                     }
                 },
             ) { innerPadding ->
@@ -1006,9 +1134,14 @@ private fun TintaAppShell(
                             } else {
                                 renderedResult?.previewBitmap
                             }
+                        val isCurrentSlideInSlideshow =
+                            studioState.slide?.id?.let { slideId ->
+                                slideshowState.slides.any { it.id == slideId }
+                            } == true
                         StudioScreen(
                             uiState = studioState,
                             previewBitmap = activePreview,
+                            isInSlideshow = isCurrentSlideInSlideshow,
                             backgroundOnlyBitmap = renderedResult?.backgroundOnlyBitmap,
                             textOverlayBitmap = renderedResult?.textOverlayBitmap,
                             overlayBitmaps = overlayBitmaps,
@@ -1086,15 +1219,10 @@ private fun TintaAppShell(
                             onSelectTextLayer = { studioViewModel.selectTextLayer(it) },
                             onToggleOrientation = {
                                 studioViewModel.toggleOrientation()
-                                val next = studioViewModel.uiState.value.orientation
-                                slideshowViewModel.setOrientation(next)
-                                regenerateProjectThumbnails(studioState.activeProjectId, next)
-                            },
-                            onFlipLandscapeDirection = {
-                                studioViewModel.flipLandscapeDirection()
-                                val next = studioViewModel.uiState.value.orientation
-                                slideshowViewModel.setOrientation(next)
-                                regenerateProjectThumbnails(studioState.activeProjectId, next)
+                                val updatedSlide = studioViewModel.uiState.value.slide
+                                if (updatedSlide != null && slideshowState.slides.any { it.id == updatedSlide.id }) {
+                                    slideshowViewModel.upsertSlide(updatedSlide)
+                                }
                             },
                             onDoneEditingText = { studioViewModel.doneEditingText() },
                             onTextChange = { id, text -> studioViewModel.updateTextLayerText(id, text) },
@@ -1169,8 +1297,27 @@ private fun TintaAppShell(
                                 queueThumbnails.remove(slideId)
                                 refreshProjectsList()
                             },
+                            onDuplicateSlide = { slideId ->
+                                val duplicated = slideshowViewModel.duplicateSlide(slideId)
+                                if (duplicated != null) {
+                                    queueThumbnails[slideId]?.let { bmp ->
+                                        queueThumbnails[duplicated.id] = bmp
+                                    }
+                                    refreshProjectsList()
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Slide duplicated.")
+                                    }
+                                }
+                            },
                             onEditSlide = { slide ->
                                 loadSlideIntoStudio(slideshowState.activeProjectId, slide)
+                            },
+                            onRenderFullscreenSlide = { slide ->
+                                renderFullSlidePreview(
+                                    projectId = slideshowState.activeProjectId,
+                                    slide = slide,
+                                    fallbackOrientation = slideshowState.orientation,
+                                )
                             },
                             onOpenFullscreen = { index -> slideshowViewModel.openFullscreen(index) },
                             onCloseFullscreen = { slideshowViewModel.closeFullscreen() },
@@ -1188,6 +1335,23 @@ private fun TintaAppShell(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                                 )
                             },
+                            onNewSlide = {
+                                val currentSlideId = studioState.slide?.id
+                                val isInSlideshow =
+                                    currentSlideId != null &&
+                                        slideshowState.slides.any { it.id == currentSlideId }
+                                val outcome = studioViewModel.requestNewCanvas(isInSlideshow)
+                                if (outcome == NewCanvasOutcome.RESET_IMMEDIATELY) {
+                                    sourceBitmap = null
+                                    renderedResult = null
+                                    refreshProjectsList()
+                                }
+                                selectedTab = TintaTab.STUDIO
+                            },
+                            onPlayStoredSlideshow = {
+                                BleUploadService.resetState()
+                                uploadMode = UploadMode.PLAY_STORED_SLIDESHOW
+                            },
                             onStopSlideshow = {
                                 openClearDisplayReview()
                             },
@@ -1195,24 +1359,6 @@ private fun TintaAppShell(
                                 BleUploadService.resetState()
                                 uploadMode = UploadMode.SLIDESHOW_QUEUE
                             },
-                        )
-                    }
-
-                    // Floating 2-tab bottom nav pill (hidden while in Focused Text or Background mode)
-                    val isInFocusedMode =
-                        selectedTab == TintaTab.STUDIO && studioState.isFocusedMode
-                    if (!isInFocusedMode) {
-                        TintaBottomNavBar(
-                            selectedTab = selectedTab,
-                            slideshowCount = slideshowState.totalCount,
-                            onSelectTab = { tab ->
-                                if (tab == TintaTab.SLIDESHOW) {
-                                    slideshowViewModel.refreshFromStorage(studioState.activeProjectId)
-                                    refreshQueueThumbnails(studioState.activeProjectId)
-                                }
-                                selectedTab = tab
-                            },
-                            modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
                 }
@@ -1314,19 +1460,61 @@ private fun TintaAppShell(
             uploadMode?.let { mode ->
                 val activeDisplay = displaysState.activeDisplay
                 val activeSpec = activeDisplay?.spec ?: TargetDeviceSpec()
+                val preferredPortrait =
+                    activeDisplay?.preferredUploadOrientation(ProjectOrientation.PORTRAIT)
+                        ?: ProjectOrientation.PORTRAIT
+                val preferredLandscape =
+                    activeDisplay?.preferredUploadOrientation(ProjectOrientation.LANDSCAPE_CW)
+                        ?: ProjectOrientation.LANDSCAPE_CW
+                val activeSlidesForSheet =
+                    slideshowState.slides.activeSlidesForUpload(activeSpec.maxSlideshowSlots)
+                val slideshowPortraitCount =
+                    activeSlidesForSheet.count { !it.effectiveOrientation(slideshowState.orientation).isLandscape }
+                val slideshowLandscapeCount = activeSlidesForSheet.size - slideshowPortraitCount
+                val studioSlideOrientation =
+                    studioState.slide?.effectiveOrientation(studioState.orientation) ?: studioState.orientation
+                val showPortraitPicker =
+                    when (mode) {
+                        UploadMode.SINGLE_STUDIO -> studioSlideOrientation.isPortrait
+                        UploadMode.SLIDESHOW_QUEUE -> slideshowPortraitCount > 0
+                        else -> false
+                    }
+                val showLandscapePicker =
+                    when (mode) {
+                        UploadMode.SINGLE_STUDIO -> studioSlideOrientation.isLandscape
+                        UploadMode.SLIDESHOW_QUEUE -> slideshowLandscapeCount > 0
+                        else -> false
+                    }
+                val firstSlideOrientation =
+                    activeSlidesForSheet
+                        .firstOrNull()
+                        ?.effectiveOrientation(slideshowState.orientation)
+                        ?: slideshowState.orientation
                 val sheetOrientation =
                     when (mode) {
-                        UploadMode.SINGLE_STUDIO,
-                        UploadMode.SLIDESHOW_QUEUE,
-                        -> studioState.orientation
+                        UploadMode.SINGLE_STUDIO ->
+                            if (studioSlideOrientation.isLandscape) preferredLandscape else preferredPortrait
+                        UploadMode.SLIDESHOW_QUEUE ->
+                            if (firstSlideOrientation.isLandscape) preferredLandscape else preferredPortrait
+                        UploadMode.PLAY_STORED_SLIDESHOW,
                         UploadMode.COLOR_TEST_CARD,
                         UploadMode.CLEAR_DISPLAY,
                         -> ProjectOrientation.PORTRAIT
+                    }
+                val orientationSummaryOverride =
+                    if (mode == UploadMode.SLIDESHOW_QUEUE &&
+                        slideshowPortraitCount > 0 &&
+                        slideshowLandscapeCount > 0
+                    ) {
+                        "$slideshowPortraitCount Portrait · $slideshowLandscapeCount Landscape · ${activeSpec.colorCount}-Color"
+                    } else {
+                        null
                     }
                 val sheetTitle =
                     when (mode) {
                         UploadMode.SINGLE_STUDIO -> "Review & Upload"
                         UploadMode.SLIDESHOW_QUEUE -> "Upload Slideshow"
+                        UploadMode.PLAY_STORED_SLIDESHOW -> "Play Stored Slides"
                         UploadMode.COLOR_TEST_CARD -> "Color Test Card"
                         UploadMode.CLEAR_DISPLAY -> "Clear Display"
                     }
@@ -1341,13 +1529,16 @@ private fun TintaAppShell(
                             } else {
                                 "${slideshowState.totalCount} photos in slideshow"
                             }
+                        UploadMode.PLAY_STORED_SLIDESHOW -> "Play slides already stored on display"
                         UploadMode.COLOR_TEST_CARD -> "6-color calibration test card"
                         UploadMode.CLEAR_DISPLAY -> "Blank white frame"
                     }
                 val preview =
                     when (mode) {
                         UploadMode.SINGLE_STUDIO -> renderedResult?.previewBitmap
-                        UploadMode.SLIDESHOW_QUEUE ->
+                        UploadMode.SLIDESHOW_QUEUE,
+                        UploadMode.PLAY_STORED_SLIDESHOW,
+                        ->
                             slideshowState.slides.firstOrNull()?.let { queueThumbnails[it.id] }
                                 ?: renderedResult?.previewBitmap
                         UploadMode.COLOR_TEST_CARD,
@@ -1357,12 +1548,15 @@ private fun TintaAppShell(
                 val actionLabel =
                     when (mode) {
                         UploadMode.CLEAR_DISPLAY -> "Clear Display"
+                        UploadMode.PLAY_STORED_SLIDESHOW -> "Play Now"
                         else -> "Upload"
                     }
                 val noteText =
                     when (mode) {
                         UploadMode.CLEAR_DISPLAY ->
                             "All saved slideshow slots on this display will be cleared."
+                        UploadMode.PLAY_STORED_SLIDESHOW ->
+                            "Starts or updates playback using images already stored on this display—no image upload required."
                         else -> null
                     }
 
@@ -1372,8 +1566,27 @@ private fun TintaAppShell(
                     previewBitmap = preview,
                     projectSpec = activeSpec,
                     orientation = sheetOrientation,
+                    showPortraitOrientationPicker = showPortraitPicker,
+                    showLandscapeOrientationPicker = showLandscapePicker,
+                    portraitOrientation = preferredPortrait,
+                    landscapeOrientation = preferredLandscape,
+                    orientationSummaryOverride = orientationSummaryOverride,
+                    onSelectOrientation =
+                        if (showPortraitPicker || showLandscapePicker) {
+                            { nextOrientation ->
+                                activeDisplay?.let { display ->
+                                    displaysController.updateUploadOrientation(display.id, nextOrientation)
+                                }
+                            }
+                        } else {
+                            null
+                        },
                     switchIntervalSec =
-                        if (mode == UploadMode.SLIDESHOW_QUEUE) slideshowState.switchIntervalSec else null,
+                        if (mode == UploadMode.SLIDESHOW_QUEUE || mode == UploadMode.PLAY_STORED_SLIDESHOW) {
+                            slideshowState.switchIntervalSec
+                        } else {
+                            null
+                        },
                     activeDisplay = activeDisplay,
                     uploadState = serviceUploadState,
                     actionButtonLabel = actionLabel,

@@ -1,40 +1,46 @@
 package com.tinta.feature.studio
 
 import android.graphics.Bitmap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
-import androidx.compose.material.icons.automirrored.rounded.RotateLeft
-import androidx.compose.material.icons.automirrored.rounded.RotateRight
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,24 +53,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.tinta.core.model.CanvasBackground
 import com.tinta.core.model.GradientDirection
 import com.tinta.core.model.ProcessingPreset
-import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.ShapeType
 import com.tinta.core.model.TextBoxStyle
 import com.tinta.core.model.TextFont
 
 /**
- * Main Tinta Studio screen housing the tactile `552:768` bezel canvas, streamlined main toolbar,
- * Focused Image/Background Properties mode, Focused Text Editing mode, and equal 50/50
- * `+ Slideshow` / `Review & Upload` buttons.
+ * Main Tinta Studio screen housing the tactile `552:768` / `768:552` bezel canvas, Focused
+ * Image/Background/Overlay Editing modes, and the docked bottom toolbar (scrollable edit tools on
+ * the left + static icon-only Save & Upload pinned on the right).
  */
 @Composable
 fun StudioScreen(
     uiState: StudioUiState,
     previewBitmap: Bitmap?,
+    isInSlideshow: Boolean = false,
     backgroundOnlyBitmap: Bitmap? = null,
     textOverlayBitmap: Bitmap? = null,
     overlayBitmaps: Map<String, Bitmap> = emptyMap(),
@@ -97,7 +102,6 @@ fun StudioScreen(
     onAddTextLayer: () -> Unit,
     onSelectTextLayer: (String?) -> Unit,
     onToggleOrientation: () -> Unit = {},
-    onFlipLandscapeDirection: () -> Unit = {},
     onDoneEditingText: () -> Unit = { onSelectTextLayer(null) },
     onTextChange: (id: String, text: String) -> Unit,
     onMoveTextLayer: (id: String, dx: Float, dy: Float) -> Unit,
@@ -133,6 +137,7 @@ fun StudioScreen(
     val slide = uiState.slide
     val hasSlide = slide != null
     val selectedLayer = uiState.selectedTextLayer
+    var activeTextPopup by remember(selectedLayer?.id) { mutableStateOf<TextOptionPopup?>(null) }
     val selectedImageLayer = uiState.selectedImageLayer
     val selectedShapeLayer = uiState.selectedShapeLayer
     val isEditingText = selectedLayer != null
@@ -147,22 +152,17 @@ fun StudioScreen(
             modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
-                .verticalScroll(rememberScrollState())
-                .padding(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 10.dp,
-                    bottom = if (isFocusedMode) 20.dp else 112.dp,
-                ),
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Tactile hardware bezel canvas
+        // Tactile hardware bezel canvas — always takes all remaining vertical space above the dock
         Box(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false),
+                    .weight(1f),
             contentAlignment = Alignment.Center,
         ) {
             EInkBezelCanvas(
@@ -197,100 +197,163 @@ fun StudioScreen(
                 onMoveShapeLayer = onMoveShapeLayer,
                 onScaleShapeLayer = onScaleShapeLayer,
                 onRotateShapeLayer = onRotateShapeLayer,
-                modifier =
-                    if (uiState.orientation.isLandscape) {
-                        Modifier.fillMaxWidth()
-                    } else {
-                        Modifier.height(if (isFocusedMode) 370.dp else 400.dp)
-                    },
+                modifier = Modifier.fillMaxSize(),
             )
+
+            // Floating Tune pop-up anchored above the bottom dock — never shrinks the canvas
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isEditingBackground && uiState.isTuneExpanded,
+                enter = fadeIn() + slideInVertically { it / 3 },
+                exit = fadeOut() + slideOutVertically { it / 3 },
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 2.dp),
+            ) {
+                if (slide != null) {
+                    BackgroundTunePopupCard(
+                        brightness = slide.adjustments.brightness,
+                        contrast = slide.adjustments.contrast,
+                        saturation = slide.adjustments.saturation,
+                        onBrightnessChange = onBrightnessChange,
+                        onContrastChange = onContrastChange,
+                        onSaturationChange = onSaturationChange,
+                        onResetTune = {
+                            onBrightnessChange(1f)
+                            onContrastChange(1f)
+                            onSaturationChange(1f)
+                        },
+                        onClose = onToggleTuneExpanded,
+                    )
+                }
+            }
+            // Floating Font / Style picker pop-up anchored above the compact Text dock
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isEditingText && activeTextPopup != null,
+                enter = fadeIn() + slideInVertically { it / 3 },
+                exit = fadeOut() + slideOutVertically { it / 3 },
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 2.dp),
+            ) {
+                val popup = activeTextPopup
+                if (selectedLayer != null && popup != null) {
+                    TextOptionPopupCard(
+                        popup = popup,
+                        selectedFont = selectedLayer.font,
+                        selectedStyle = selectedLayer.style,
+                        onSelectFont = { font ->
+                            onFontChange(selectedLayer.id, font)
+                            activeTextPopup = null
+                        },
+                        onSelectStyle = { style ->
+                            onStyleChange(selectedLayer.id, style)
+                            activeTextPopup = null
+                        },
+                        onClose = { activeTextPopup = null },
+                    )
+                }
+            }
         }
 
-        when {
-            isEditingText -> {
-                TextOverlayControls(
-                    layer = selectedLayer,
-                    onTextChange = { onTextChange(selectedLayer.id, it) },
-                    onFontChange = { onFontChange(selectedLayer.id, it) },
-                    onStyleChange = { onStyleChange(selectedLayer.id, it) },
-                    onColorChange = { onColorChange(selectedLayer.id, it) },
-                    onPillColorChange = { onPillColorChange(selectedLayer.id, it) },
-                    onOutlineColorChange = { onOutlineColorChange(selectedLayer.id, it) },
-                    onBringForward = { onBringOverlayForward(selectedLayer.id) },
-                    onSendBackward = { onSendOverlayBackward(selectedLayer.id) },
-                    onDone = onDoneEditingText,
-                    onDelete = { onDeleteTextLayer(selectedLayer.id) },
-                )
-            }
+        if (isFocusedMode) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+            ) {
+                when {
+                    isEditingText -> {
+                        TextOverlayControls(
+                            layer = selectedLayer,
+                            activePopup = activeTextPopup,
+                            onTogglePopup = { target ->
+                                activeTextPopup = if (activeTextPopup == target) null else target
+                            },
+                            onTextChange = { onTextChange(selectedLayer.id, it) },
+                            onColorChange = { onColorChange(selectedLayer.id, it) },
+                            onPillColorChange = { onPillColorChange(selectedLayer.id, it) },
+                            onOutlineColorChange = { onOutlineColorChange(selectedLayer.id, it) },
+                            onBringForward = { onBringOverlayForward(selectedLayer.id) },
+                            onSendBackward = { onSendOverlayBackward(selectedLayer.id) },
+                            onDone = onDoneEditingText,
+                            onDelete = { onDeleteTextLayer(selectedLayer.id) },
+                        )
+                    }
 
-            isEditingImageOverlay -> {
-                ImageOverlayControls(
-                    layer = selectedImageLayer,
-                    onBringForward = { onBringOverlayForward(selectedImageLayer.id) },
-                    onSendBackward = { onSendOverlayBackward(selectedImageLayer.id) },
-                    onReset = { onResetImageLayer(selectedImageLayer.id) },
-                    onDone = onDoneEditingText,
-                    onDelete = { onDeleteImageLayer(selectedImageLayer.id) },
-                )
-            }
+                    isEditingImageOverlay -> {
+                        ImageOverlayControls(
+                            layer = selectedImageLayer,
+                            onBringForward = { onBringOverlayForward(selectedImageLayer.id) },
+                            onSendBackward = { onSendOverlayBackward(selectedImageLayer.id) },
+                            onReset = { onResetImageLayer(selectedImageLayer.id) },
+                            onDone = onDoneEditingText,
+                            onDelete = { onDeleteImageLayer(selectedImageLayer.id) },
+                        )
+                    }
 
-            isEditingShape -> {
-                ShapeOverlayControls(
-                    layer = selectedShapeLayer,
-                    onFillColorChange = { onShapeFillColorChange(selectedShapeLayer.id, it) },
-                    onStrokeColorChange = { onShapeStrokeColorChange(selectedShapeLayer.id, it) },
-                    onStrokeWidthChange = { onShapeStrokeWidthChange(selectedShapeLayer.id, it) },
-                    onBringForward = { onBringOverlayForward(selectedShapeLayer.id) },
-                    onSendBackward = { onSendOverlayBackward(selectedShapeLayer.id) },
-                    onDone = onDoneEditingText,
-                    onDelete = { onDeleteShapeLayer(selectedShapeLayer.id) },
-                )
-            }
+                    isEditingShape -> {
+                        ShapeOverlayControls(
+                            layer = selectedShapeLayer,
+                            onFillColorChange = { onShapeFillColorChange(selectedShapeLayer.id, it) },
+                            onStrokeColorChange = { onShapeStrokeColorChange(selectedShapeLayer.id, it) },
+                            onStrokeWidthChange = { onShapeStrokeWidthChange(selectedShapeLayer.id, it) },
+                            onBringForward = { onBringOverlayForward(selectedShapeLayer.id) },
+                            onSendBackward = { onSendOverlayBackward(selectedShapeLayer.id) },
+                            onDone = onDoneEditingText,
+                            onDelete = { onDeleteShapeLayer(selectedShapeLayer.id) },
+                        )
+                    }
 
-            isEditingBackground -> {
-                ImageBackgroundControls(
-                    slide = slide,
-                    isTuneExpanded = uiState.isTuneExpanded,
-                    onDone = onExitBackgroundMode,
-                    onPickPhoto = onPickPhoto,
-                    onSelectBackground = onSelectBackground,
-                    onUpdateSolidColor = onUpdateSolidColor,
-                    onUpdateGradientStop = onUpdateGradientStop,
-                    onAddGradientStop = onAddGradientStop,
-                    onRemoveGradientStop = onRemoveGradientStop,
-                    onSelectGradientDirection = onSelectGradientDirection,
-                    onRotate90 = onRotate90,
-                    onResetTransform = onResetTransform,
-                    onSelectPreset = onSelectPreset,
-                    onToggleTuneExpanded = onToggleTuneExpanded,
-                    onBrightnessChange = onBrightnessChange,
-                    onContrastChange = onContrastChange,
-                    onSaturationChange = onSaturationChange,
-                )
+                    isEditingBackground -> {
+                        ImageBackgroundControls(
+                            slide = slide,
+                            isTuneExpanded = uiState.isTuneExpanded,
+                            onDone = onExitBackgroundMode,
+                            onPickPhoto = onPickPhoto,
+                            onSelectBackground = onSelectBackground,
+                            onUpdateSolidColor = onUpdateSolidColor,
+                            onUpdateGradientStop = onUpdateGradientStop,
+                            onAddGradientStop = onAddGradientStop,
+                            onRemoveGradientStop = onRemoveGradientStop,
+                            onSelectGradientDirection = onSelectGradientDirection,
+                            onRotate90 = onRotate90,
+                            onResetTransform = onResetTransform,
+                            onSelectPreset = onSelectPreset,
+                            onToggleTuneExpanded = onToggleTuneExpanded,
+                        )
+                    }
+                }
             }
-
-            else -> {
-                // Streamlined main Studio toolbar: New Canvas, Pick Photo, Background (Solid/Gradient), Add Text, Compare
-                val disabledIconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+        } else {
+            // Option 4 single bottom toolbar: scrollable edit tools on left | pinned Save & Upload on right
+            val disabledIconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Row(
                     modifier =
                         Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onNewCanvas) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.NoteAdd,
-                            contentDescription = "New canvas",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    IconButton(onClick = onPickPhoto) {
+                    IconButton(
+                        onClick = onPickPhoto,
+                        modifier = Modifier.size(40.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.PhotoLibrary,
                             contentDescription = "Pick photo",
@@ -308,6 +371,7 @@ fun StudioScreen(
                                 onEnterBackgroundMode()
                             }
                         },
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Palette,
@@ -315,28 +379,40 @@ fun StudioScreen(
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    IconButton(onClick = onAddTextLayer) {
+                    IconButton(
+                        onClick = onAddTextLayer,
+                        modifier = Modifier.size(40.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.TextFields,
                             contentDescription = "Add text",
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    IconButton(onClick = onAddImageOverlay) {
+                    IconButton(
+                        onClick = onAddImageOverlay,
+                        modifier = Modifier.size(40.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.AddPhotoAlternate,
                             contentDescription = "Add image overlay",
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    IconButton(onClick = { showAddShapeDialog = true }) {
+                    IconButton(
+                        onClick = { showAddShapeDialog = true },
+                        modifier = Modifier.size(40.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Category,
                             contentDescription = "Add shape",
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    IconButton(onClick = onToggleOrientation) {
+                    IconButton(
+                        onClick = onToggleOrientation,
+                        modifier = Modifier.size(40.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.ScreenRotation,
                             contentDescription =
@@ -344,21 +420,11 @@ fun StudioScreen(
                             tint = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    if (uiState.orientation.isLandscape) {
-                        IconButton(onClick = onFlipLandscapeDirection) {
-                            Icon(
-                                imageVector =
-                                    if (uiState.orientation == ProjectOrientation.LANDSCAPE_CW) {
-                                        Icons.AutoMirrored.Rounded.RotateRight
-                                    } else {
-                                        Icons.AutoMirrored.Rounded.RotateLeft
-                                    },
-                                contentDescription = "Flip landscape direction",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                    IconButton(onClick = onToggleCompareOriginal, enabled = hasSlide) {
+                    IconButton(
+                        onClick = onToggleCompareOriginal,
+                        enabled = hasSlide,
+                        modifier = Modifier.size(40.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Compare,
                             contentDescription = if (uiState.showOriginal) "Show dithered" else "Show original",
@@ -372,42 +438,88 @@ fun StudioScreen(
                     }
                 }
 
-                // Equal 50/50 action bar: + Slideshow / Review & Upload
+                // Vertical divider separating scrollable edit tools from static Save & Upload
+                Box(
+                    modifier =
+                        Modifier
+                            .width(1.dp)
+                            .height(24.dp)
+                            .background(MaterialTheme.colorScheme.outline),
+                )
+
+                // Pinned icon-only New, Save (hidden when already in slideshow), & Upload buttons
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(
-                        onClick = onAddToSlideshow,
-                        enabled = hasSlide,
-                        modifier =
-                            Modifier
-                                .weight(1f)
-                                .height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
+                    Surface(
+                        onClick = onNewCanvas,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(40.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.size(4.dp))
-                        Text("Slideshow", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.NoteAdd,
+                                contentDescription = "New canvas",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
-                    Button(
+                    if (!isInSlideshow) {
+                        Surface(
+                            onClick = onAddToSlideshow,
+                            enabled = hasSlide,
+                            shape = RoundedCornerShape(12.dp),
+                            color =
+                                if (hasSlide) {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Save,
+                                    contentDescription = "Save to slideshow",
+                                    tint =
+                                        if (hasSlide) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            disabledIconTint
+                                        },
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                    Surface(
                         onClick = onReviewAndUpload,
                         enabled = hasSlide,
-                        modifier =
-                            Modifier
-                                .weight(1f)
-                                .height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors =
-                            ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                            ),
+                        shape = RoundedCornerShape(12.dp),
+                        color =
+                            if (hasSlide) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                        modifier = Modifier.size(40.dp),
                     ) {
-                        Text("Review & Upload", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Upload,
+                                contentDescription = "Upload to display",
+                                tint =
+                                    if (hasSlide) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        disabledIconTint
+                                    },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -439,7 +551,7 @@ fun StudioScreen(
                 Text(
                     text =
                         "Starting a new canvas will discard your current unsaved canvas " +
-                            "unless you add it to the slideshow first.",
+                            "unless you save it to the slideshow first.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
@@ -451,7 +563,7 @@ fun StudioScreen(
                             containerColor = MaterialTheme.colorScheme.primary,
                         ),
                 ) {
-                    Text("Add to Slideshow & New")
+                    Text("Save & New")
                 }
             },
             dismissButton = {

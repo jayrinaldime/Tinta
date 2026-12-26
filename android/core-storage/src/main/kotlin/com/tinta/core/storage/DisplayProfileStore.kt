@@ -2,6 +2,7 @@ package com.tinta.core.storage
 
 import com.tinta.core.model.CURRENT_SCHEMA_VERSION
 import com.tinta.core.model.DisplayProfile
+import com.tinta.core.model.ProjectOrientation
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -130,6 +131,24 @@ class DisplayProfileStore(
                     lastBatteryPercent = battery?.coerceIn(0, 100),
                     lastStoredCount = stored?.coerceAtLeast(0),
                 )
+            }
+        }
+
+    /**
+     * Remembers the physical upload mounting orientation (`PORTRAIT` / `PORTRAIT_UPSIDE_DOWN`, or
+     * `LANDSCAPE_CCW` / `LANDSCAPE_CW`) for display [id].
+     */
+    fun updateUploadOrientation(
+        id: String,
+        orientation: ProjectOrientation,
+    ): DisplayProfile? =
+        synchronized(lock) {
+            updateProfile(id) {
+                if (orientation.isLandscape) {
+                    it.copy(landscapeUploadOrientation = orientation)
+                } else {
+                    it.copy(portraitUploadOrientation = orientation)
+                }
             }
         }
 

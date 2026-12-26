@@ -1,6 +1,7 @@
 package com.tinta.core.storage
 
 import com.tinta.core.model.DisplayProfile
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.TargetDeviceSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -84,5 +85,18 @@ class DisplayProfileStoreTest {
         assertEquals("", cleared?.nickname)
         assertEquals("AA:BB:CC:DD:EE:01", cleared?.displayIdentity()?.primaryTitle)
         assertEquals("DD:EE:01", cleared?.displayIdentity()?.pillTitle)
+
+        // Per-display mounting orientation persistence
+        reloaded.updateUploadOrientation(desk.id, ProjectOrientation.PORTRAIT_UPSIDE_DOWN)
+        reloaded.updateUploadOrientation(desk.id, ProjectOrientation.LANDSCAPE_CCW)
+        val persisted = DisplayProfileStore(root).getActiveDisplay()
+        assertEquals(
+            ProjectOrientation.PORTRAIT_UPSIDE_DOWN,
+            persisted?.preferredUploadOrientation(ProjectOrientation.PORTRAIT),
+        )
+        assertEquals(
+            ProjectOrientation.LANDSCAPE_CCW,
+            persisted?.preferredUploadOrientation(ProjectOrientation.LANDSCAPE_CW),
+        )
     }
 }

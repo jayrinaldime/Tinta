@@ -7,10 +7,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +76,7 @@ fun FullscreenSlideshowViewer(
     thumbnails: Map<String, Bitmap>,
     initialIndex: Int,
     orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
+    onRenderSlide: (suspend (SlideItem) -> Bitmap?)? = null,
     onDismiss: () -> Unit,
     onEditSlide: (SlideItem) -> Unit,
 ) {
@@ -87,6 +89,39 @@ fun FullscreenSlideshowViewer(
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { slides.size })
     val scope = rememberCoroutineScope()
     var isAutoPlaying by remember { mutableStateOf(false) }
+    val fullResBitmaps = remember { mutableStateMapOf<String, Bitmap>() }
+
+    // Render the active slide and its immediate neighbors at full E-Ink resolution so
+    // Full Screen matches Studio Canvas 1:1 while keeping swipe transitions smooth.
+    LaunchedEffect(pagerState.currentPage, slides, onRenderSlide) {
+        val renderer = onRenderSlide ?: return@LaunchedEffect
+        val activePage = pagerState.currentPage
+        val targetPages =
+            listOf(activePage, activePage + 1, activePage - 1)
+                .distinct()
+                .filter { it in slides.indices }
+
+        // Keep memory bounded for large standby queues by retaining a window around the active page.
+        if (slides.size > 8) {
+            val keepIds =
+                ((activePage - 2)..(activePage + 2))
+                    .filter { it in slides.indices }
+                    .map { slides[it].id }
+                    .toSet()
+            val toEvict = fullResBitmaps.keys.filter { it !in keepIds }
+            toEvict.forEach { fullResBitmaps.remove(it) }
+        }
+
+        for (pageIdx in targetPages) {
+            val slide = slides[pageIdx]
+            if (!fullResBitmaps.containsKey(slide.id)) {
+                val rendered = renderer(slide)
+                if (rendered != null) {
+                    fullResBitmaps[slide.id] = rendered
+                }
+            }
+        }
+    }
 
     // Automatically advance while Auto-Play is active; cleanly cancelled on pause or dismiss.
     LaunchedEffect(isAutoPlaying, slides.size) {
@@ -187,27 +222,44 @@ fun FullscreenSlideshowViewer(
                 pageSpacing = 20.dp,
             ) { page ->
                 val slide = slides[page]
-                val bitmap = thumbnails[slide.id]
-                Box(
+                val slideOrientation = slide.effectiveOrientation(orientation)
+                val fullResBitmap = fullResBitmaps[slide.id]
+                val bitmap = fullResBitmap ?: thumbnails[slide.id]
+                val bezelStart = if (slideOrientation == ProjectOrientation.LANDSCAPE_CCW) 20.dp else 12.dp
+                val bezelEnd = if (slideOrientation == ProjectOrientation.LANDSCAPE_CW) 20.dp else 12.dp
+                val bezelTop = 12.dp
+                val bezelBottom = if (slideOrientation.isLandscape) 12.dp else 20.dp
+                val screenAspect = slideOrientation.aspectRatio()
+
+                BoxWithConstraints(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val availWidth = (maxWidth - bezelStart - bezelEnd).coerceAtLeast(1.dp)
+                    val availHeight = (maxHeight - bezelTop - bezelBottom).coerceAtLeast(1.dp)
+                    val (screenWidth, screenHeight) =
+                        if (availWidth.value / availHeight.value > screenAspect) {
+                            (availHeight * screenAspect) to availHeight
+                        } else {
+                            availWidth to (availWidth / screenAspect)
+                        }
+
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(18.dp),
                         color = ViewerBezelColor,
                         shadowElevation = 12.dp,
                         border = BorderStroke(1.dp, Color(0xFFD0CEC6)),
-                        modifier =
-                            Modifier
-                                .fillMaxWidth(if (orientation.isLandscape) 0.98f else 0.92f)
-                                .aspectRatio(orientation.aspectRatio()),
                     ) {
                         Box(
                             modifier =
                                 Modifier
-                                    .fillMaxSize()
-                                    .padding(14.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .padding(
+                                        start = bezelStart,
+                                        end = bezelEnd,
+                                        top = bezelTop,
+                                        bottom = bezelBottom,
+                                    ).size(width = screenWidth, height = screenHeight)
+                                    .clip(RoundedCornerShape(4.dp))
                                     .background(Color(0xFFBEC4C6)),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -215,7 +267,12 @@ fun FullscreenSlideshowViewer(
                                 Image(
                                     bitmap = bitmap.asImageBitmap(),
                                     contentDescription = slide.label,
-                                    contentScale = ContentScale.Crop,
+                                    contentScale =
+                                        if (fullResBitmap != null) {
+                                            ContentScale.FillBounds
+                                        } else {
+                                            ContentScale.Crop
+                                        },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             } else {

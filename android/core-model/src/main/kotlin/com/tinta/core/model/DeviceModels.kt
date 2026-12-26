@@ -106,7 +106,20 @@ data class DisplayProfile(
     val spec: TargetDeviceSpec = TargetDeviceSpec(),
     val lastBatteryPercent: Int? = null,
     val lastStoredCount: Int? = null,
+    val portraitUploadOrientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
+    val landscapeUploadOrientation: ProjectOrientation = ProjectOrientation.LANDSCAPE_CW,
 ) {
+    /**
+     * Returns the remembered physical upload mounting orientation for this display matching
+     * whether [projectOrientation] is portrait or landscape.
+     */
+    fun preferredUploadOrientation(projectOrientation: ProjectOrientation): ProjectOrientation =
+        if (projectOrientation.isLandscape) {
+            if (landscapeUploadOrientation.isLandscape) landscapeUploadOrientation else ProjectOrientation.LANDSCAPE_CW
+        } else {
+            if (portraitUploadOrientation.isPortrait) portraitUploadOrientation else ProjectOrientation.PORTRAIT
+        }
+
     /**
      * Resolves MAC-first display labels consistently across the app.
      */

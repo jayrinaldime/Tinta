@@ -37,6 +37,17 @@ object ColumnMajorPacker {
 
         val out = IntArray(expectedPixels)
         when (orientation) {
+            ProjectOrientation.PORTRAIT_UPSIDE_DOWN -> {
+                // 180° rotation: (x, y) in logical (552x768) -> (W - 1 - x, H - 1 - y) in physical (552x768)
+                for (y in 0 until logicalHeight) {
+                    val srcRow = y * logicalWidth
+                    val dstRow = (physicalHeight - 1 - y) * physicalWidth
+                    for (x in 0 until logicalWidth) {
+                        out[dstRow + (physicalWidth - 1 - x)] = indices[srcRow + x]
+                    }
+                }
+            }
+
             ProjectOrientation.LANDSCAPE_CW -> {
                 // 90° clockwise: (x, y) in logical (768x552) -> (logicalH - 1 - y, x) in physical (552x768)
                 for (y in 0 until logicalHeight) {

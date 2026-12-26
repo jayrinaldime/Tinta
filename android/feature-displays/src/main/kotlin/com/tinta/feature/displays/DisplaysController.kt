@@ -3,6 +3,7 @@ package com.tinta.feature.displays
 import com.tinta.core.ble.BleDiagnosticEntry
 import com.tinta.core.ble.DiscoveredBleDevice
 import com.tinta.core.model.DisplayProfile
+import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.TargetDeviceSpec
 import com.tinta.core.model.newEntityId
 import com.tinta.core.storage.DisplayProfileStore
@@ -122,6 +123,8 @@ class DisplaysController(
                 spec = spec,
                 lastBatteryPercent = batteryPercent ?: existing?.lastBatteryPercent,
                 lastStoredCount = storedCount ?: existing?.lastStoredCount,
+                portraitUploadOrientation = existing?.portraitUploadOrientation ?: ProjectOrientation.PORTRAIT,
+                landscapeUploadOrientation = existing?.landscapeUploadOrientation ?: ProjectOrientation.LANDSCAPE_CW,
             )
         displayStore.upsertDisplay(profile, setActiveIfFirst = true)
         displayStore.setActiveDisplay(profile.id)
@@ -172,6 +175,8 @@ class DisplaysController(
                 savedDisplays = displayStore.listDisplays(),
                 activeDisplay = selected,
                 isConnected = false,
+                statusMessage = null,
+                errorMessage = null,
             )
         }
         return selected
@@ -191,6 +196,14 @@ class DisplaysController(
         storedCount: Int?,
     ) {
         displayStore.updateBatteryAndStored(displayId, batteryPercent, storedCount)
+        refreshFromStore()
+    }
+
+    fun updateUploadOrientation(
+        displayId: String,
+        orientation: ProjectOrientation,
+    ) {
+        displayStore.updateUploadOrientation(displayId, orientation)
         refreshFromStore()
     }
 

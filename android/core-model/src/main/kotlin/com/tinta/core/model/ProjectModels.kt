@@ -117,12 +117,16 @@ enum class ProjectOrientation(
     val shortLabel: String,
 ) {
     PORTRAIT("Portrait", "Portrait"),
-    LANDSCAPE_CW("Landscape ↻", "Landscape"),
-    LANDSCAPE_CCW("Landscape ↺", "Landscape"),
+    PORTRAIT_UPSIDE_DOWN("Upside-Down", "Upside-Down"),
+    LANDSCAPE_CW("Landscape Right", "Landscape Right"),
+    LANDSCAPE_CCW("Landscape Left", "Landscape Left"),
     ;
 
     val isLandscape: Boolean
-        get() = this != PORTRAIT
+        get() = this == LANDSCAPE_CW || this == LANDSCAPE_CCW
+
+    val isPortrait: Boolean
+        get() = !isLandscape
 
     fun logicalWidth(
         physicalWidth: Int,
@@ -147,6 +151,7 @@ enum class ProjectOrientation(
     fun flippedLandscape(): ProjectOrientation =
         when (this) {
             PORTRAIT -> PORTRAIT
+            PORTRAIT_UPSIDE_DOWN -> PORTRAIT_UPSIDE_DOWN
             LANDSCAPE_CW -> LANDSCAPE_CCW
             LANDSCAPE_CCW -> LANDSCAPE_CW
         }
@@ -268,7 +273,16 @@ data class SlideItem(
     val imageLayers: List<ImageLayer> = emptyList(),
     val shapeLayers: List<ShapeLayer> = emptyList(),
     val background: CanvasBackground? = null,
+    val orientation: ProjectOrientation? = null,
 ) {
+    /**
+     * Effective orientation for this individual slide, falling back to [projectFallback]
+     * (default [ProjectOrientation.PORTRAIT]) for legacy JSON files that predate per-slide
+     * orientation.
+     */
+    fun effectiveOrientation(projectFallback: ProjectOrientation = ProjectOrientation.PORTRAIT): ProjectOrientation =
+        orientation ?: projectFallback
+
     /**
      * Effective background, treating legacy `null` values as [CanvasBackground.Photo].
      */

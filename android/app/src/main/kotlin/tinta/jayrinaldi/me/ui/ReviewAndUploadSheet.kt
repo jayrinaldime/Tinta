@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -41,11 +42,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.tinta.core.model.DisplayProfile
 import com.tinta.core.model.ProjectOrientation
 import com.tinta.core.model.TargetDeviceSpec
 import com.tinta.core.model.UploadState
 import com.tinta.feature.slideshow.SwitchIntervalPresets
+import kotlinx.coroutines.delay
 
 /**
  * Resolves whether [activeDisplay] is ready to accept an upload for [projectSpec], returning a
@@ -79,6 +82,12 @@ fun ReviewAndUploadSheet(
     previewBitmap: Bitmap?,
     projectSpec: TargetDeviceSpec,
     orientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
+    showPortraitOrientationPicker: Boolean = false,
+    showLandscapeOrientationPicker: Boolean = false,
+    portraitOrientation: ProjectOrientation = ProjectOrientation.PORTRAIT,
+    landscapeOrientation: ProjectOrientation = ProjectOrientation.LANDSCAPE_CW,
+    onSelectOrientation: ((ProjectOrientation) -> Unit)? = null,
+    orientationSummaryOverride: String? = null,
     switchIntervalSec: Int?,
     activeDisplay: DisplayProfile?,
     uploadState: UploadState,
@@ -95,6 +104,14 @@ fun ReviewAndUploadSheet(
             uploadState is UploadState.Uploading
     val isBusy = isCancellable || isRefreshing
     val latestIsBusy by rememberUpdatedState(isBusy)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+
+    LaunchedEffect(uploadState) {
+        if (uploadState is UploadState.Completed) {
+            delay(5_000L)
+            latestOnDismiss()
+        }
+    }
 
     val sheetState =
         rememberModalBottomSheetState(
@@ -179,9 +196,11 @@ fun ReviewAndUploadSheet(
                     Spacer(modifier = Modifier.height(4.dp))
                     val logicalW = projectSpec.logicalWidth(orientation)
                     val logicalH = projectSpec.logicalHeight(orientation)
-                    val orientLabel = if (orientation.isLandscape) " · ${orientation.shortLabel}" else ""
+                    val specLine =
+                        orientationSummaryOverride
+                            ?: "$logicalW × $logicalH · ${orientation.shortLabel} · ${projectSpec.colorCount}-Color"
                     Text(
-                        text = "$logicalW × $logicalH$orientLabel · ${projectSpec.colorCount}-Color",
+                        text = specLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -202,6 +221,19 @@ fun ReviewAndUploadSheet(
                         )
                     }
                 }
+            }
+
+            if ((showPortraitOrientationPicker || showLandscapeOrientationPicker) && onSelectOrientation != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                UploadOrientationPicker(
+                    showPortraitRow = showPortraitOrientationPicker,
+                    showLandscapeRow = showLandscapeOrientationPicker,
+                    portraitOrientation = portraitOrientation,
+                    landscapeOrientation = landscapeOrientation,
+                    displayPillTitle = activeDisplay?.displayIdentity()?.pillTitle,
+                    enabled = !isBusy,
+                    onSelectOrientation = onSelectOrientation,
+                )
             }
 
             if (targetIssue != null) {
@@ -282,6 +314,120 @@ fun ReviewAndUploadSheet(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun UploadOrientationPicker(
+    showPortraitRow: Boolean,
+    showLandscapeRow: Boolean,
+    portraitOrientation: ProjectOrientation,
+    landscapeOrientation: ProjectOrientation,
+    displayPillTitle: String?,
+    enabled: Boolean,
+    onSelectOrientation: (ProjectOrientation) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Display Mounting Direction",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (!displayPillTitle.isNullOrBlank()) {
+                Text(
+                    text = "Saved for $displayPillTitle",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        if (showPortraitRow) {
+            OrientationOptionRow(
+                options =
+                    listOf(
+                        ProjectOrientation.PORTRAIT to "Portrait",
+                        ProjectOrientation.PORTRAIT_UPSIDE_DOWN to "Upside-Down",
+                    ),
+                selectedOption = portraitOrientation,
+                enabled = enabled,
+                onSelect = onSelectOrientation,
+            )
+        }
+        if (showLandscapeRow) {
+            OrientationOptionRow(
+                options =
+                    listOf(
+                        ProjectOrientation.LANDSCAPE_CCW to "Landscape Left",
+                        ProjectOrientation.LANDSCAPE_CW to "Landscape Right",
+                    ),
+                selectedOption = landscapeOrientation,
+                enabled = enabled,
+                onSelect = onSelectOrientation,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OrientationOptionRow(
+    options: List<Pair<ProjectOrientation, String>>,
+    selectedOption: ProjectOrientation,
+    enabled: Boolean,
+    onSelect: (ProjectOrientation) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { (option, title) ->
+            val selected = selectedOption == option
+            Surface(
+                onClick = { onSelect(option) },
+                enabled = enabled,
+                shape = RoundedCornerShape(12.dp),
+                color =
+                    if (selected) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    },
+                border =
+                    BorderStroke(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color =
+                            if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            },
+                    ),
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color =
+                            if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }

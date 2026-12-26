@@ -10,12 +10,14 @@ import com.tinta.core.model.SlideItem
 import com.tinta.core.model.SlideshowConfig
 import com.tinta.core.model.activeSlidesForUpload
 import com.tinta.core.model.clampSwitchInterval
+import com.tinta.core.model.newEntityId
 import com.tinta.core.storage.DraftManager
 import com.tinta.core.storage.ProjectRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.io.File
 
 /**
  * UI state for the unlimited Slideshow queue (top 6 active + Standby).
@@ -202,6 +204,80 @@ class SlideshowViewModel(
         next.add(toIndex, moved)
         _uiState.update { it.copy(slides = next) }
         persistSlideshow()
+    }
+
+    /**
+     * Duplicates [slideId] (creating a new UUID and copying its source, thumbnail, and image
+     * overlay asset files so the copy is completely independent) and inserts it directly after
+     * the original slide.
+     */
+    fun duplicateSlide(slideId: String): SlideItem? {
+        val state = _uiState.value
+        val index = state.slides.indexOfFirst { it.id == slideId }
+        if (index < 0) return null
+        val original = state.slides[index]
+        val newId = newEntityId()
+        val projectId = state.activeProjectId
+        val slidesDir =
+            if (projectId != null) {
+                projectRepository?.slidesDir(projectId)
+            } else {
+                draftManager?.slidesDir()
+            }
+
+        val sourceExt = original.sourceFile.substringAfterLast('.', "jpg")
+        val newSourceFile = "$newId.$sourceExt"
+        val newThumbFile = "$newId.thumb.png"
+
+        if (slidesDir != null) {
+            val origSrc = File(slidesDir, original.sourceFile)
+            if (origSrc.isFile) {
+                runCatching { origSrc.copyTo(File(slidesDir, newSourceFile), overwrite = true) }
+            }
+            val origThumb = File(slidesDir, original.thumbFile)
+            if (origThumb.isFile) {
+                runCatching { origThumb.copyTo(File(slidesDir, newThumbFile), overwrite = true) }
+            }
+        }
+
+        val duplicatedImageLayers =
+            original.imageLayers.map { layer ->
+                val newLayerId = newEntityId()
+                val ext = layer.assetFileName.substringAfterLast('.', "png")
+                val newAssetName = "overlay_$newLayerId.$ext"
+                if (slidesDir != null) {
+                    val origAsset = File(slidesDir, layer.assetFileName)
+                    if (origAsset.isFile) {
+                        runCatching { origAsset.copyTo(File(slidesDir, newAssetName), overwrite = true) }
+                    }
+                }
+                layer.copy(id = newLayerId, assetFileName = newAssetName)
+            }
+
+        val duplicated =
+            original.copy(
+                id = newId,
+                sourceFile = newSourceFile,
+                thumbFile = newThumbFile,
+                textLayers = original.textLayers.map { it.copy(id = newEntityId()) },
+                imageLayers = duplicatedImageLayers,
+                shapeLayers = original.shapeLayers.map { it.copy(id = newEntityId()) },
+            )
+
+        if (projectId != null) {
+            projectRepository?.saveSlide(projectId, duplicated)
+        } else {
+            draftManager?.saveDraftSlide(duplicated)
+        }
+
+        _uiState.update { current ->
+            val currentIdx = current.slides.indexOfFirst { it.id == slideId }
+            val insertAt = if (currentIdx >= 0) currentIdx + 1 else current.slides.size
+            val nextSlides = current.slides.toMutableList().apply { add(insertAt, duplicated) }
+            current.copy(slides = nextSlides)
+        }
+        persistSlideshow()
+        return duplicated
     }
 
     /**
