@@ -489,4 +489,76 @@ class StudioViewModelTest {
                     .effectiveBackground,
             )
         }
+
+    @Test
+    fun replaceBackgroundPhotoPreservesOverlaysOrientationAndSlideIdentity() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val project = repo.createProject("Slideshow Deck")
+            val vm = StudioViewModel(repo, drafts)
+            vm.setActiveProjectId(project.id)
+
+            val original = vm.startWithNewPhoto(label = "Cover Slide", sourceWidth = 800, sourceHeight = 1200)
+            vm.toggleOrientation()
+            vm.applyTransformDelta(scaleFactor = 2.0f, panDx = 0.2f, panDy = -0.1f)
+            vm.rotate90()
+            vm.selectPreset(ProcessingPreset.ADAPTIVE_ATKINSON)
+            val text = vm.addTextLayer("WELCOME")
+            val shape = vm.addShapeLayer(ShapeType.ROUNDED_RECT)
+            val img = vm.addImageLayer("overlay-badge.png")
+            vm.enterBackgroundMode()
+
+            val replaced =
+                vm.replaceBackgroundPhoto(
+                    sourceWidth = 1600,
+                    sourceHeight = 1000,
+                )
+
+            assertEquals(original.id, replaced.id)
+            assertEquals("Cover Slide", replaced.label)
+            assertEquals(original.sourceFile, replaced.sourceFile)
+            assertEquals(original.thumbFile, replaced.thumbFile)
+            assertEquals(1600, replaced.sourceWidth)
+            assertEquals(1000, replaced.sourceHeight)
+            assertEquals(CanvasBackground.Photo, replaced.effectiveBackground)
+            assertEquals(ProjectOrientation.LANDSCAPE_CW, replaced.orientation)
+            // Framing transform resets for the new photo while preset/adjustments are preserved
+            assertEquals(1f, replaced.transform.scale, 0.001f)
+            assertEquals(0, replaced.transform.rotationDegrees)
+            assertEquals(ProcessingPreset.ADAPTIVE_ATKINSON, replaced.adjustments.preset)
+            // All overlays remain intact
+            assertEquals(listOf(text.id), replaced.textLayers.map { it.id })
+            assertEquals(listOf(shape.id), replaced.shapeLayers.map { it.id })
+            assertEquals(listOf(img.id), replaced.imageLayers.map { it.id })
+            // Stays in background editing mode if it was already open
+            assertTrue(vm.uiState.value.isEditingBackground)
+
+            // Persisted in place without duplicating slides in the project
+            val loaded = requireNotNull(repo.loadProject(project.id))
+            assertEquals(1, loaded.slides.size)
+            val persisted = loaded.slides.single()
+            assertEquals(original.id, persisted.id)
+            assertEquals(1, persisted.textLayers.size)
+            assertEquals(1, persisted.shapeLayers.size)
+            assertEquals(1, persisted.imageLayers.size)
+        }
+
+    @Test
+    fun replaceBackgroundPhotoOnSignboardSwitchesToPhotoPresetWhileKeepingOverlays() =
+        runTest {
+            val (repo, drafts) = createDeps()
+            val vm = StudioViewModel(repo, drafts)
+
+            val signboard = vm.startWithBackground(CanvasBackground.Solid("#FFFFFF"), enterBackgroundEditor = false)
+            val text = vm.addTextLayer("MENU")
+            val shape = vm.addShapeLayer(ShapeType.CIRCLE)
+
+            val replaced = vm.replaceBackgroundPhoto(sourceWidth = 1200, sourceHeight = 900)
+
+            assertEquals(signboard.id, replaced.id)
+            assertEquals(CanvasBackground.Photo, replaced.effectiveBackground)
+            assertEquals(ProcessingPreset.PHOTO_CALIBRATED, replaced.adjustments.preset)
+            assertEquals(listOf(text.id), replaced.textLayers.map { it.id })
+            assertEquals(listOf(shape.id), replaced.shapeLayers.map { it.id })
+        }
 }

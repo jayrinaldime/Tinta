@@ -97,6 +97,7 @@ fun SlideshowScreen(
     onDeleteSlide: (slideId: String) -> Unit,
     onDuplicateSlide: (slideId: String) -> Unit = {},
     onEditSlide: (SlideItem) -> Unit,
+    onRenderFullscreenSlide: (suspend (SlideItem) -> Bitmap?)? = null,
     onOpenFullscreen: (index: Int) -> Unit,
     onCloseFullscreen: () -> Unit,
     onSelectPresetInterval: (Int) -> Unit,
@@ -444,6 +445,7 @@ fun SlideshowScreen(
             thumbnails = thumbnails,
             initialIndex = fullscreenIdx,
             orientation = uiState.orientation,
+            onRenderSlide = onRenderFullscreenSlide,
             onDismiss = onCloseFullscreen,
             onEditSlide = { slide ->
                 onCloseFullscreen()

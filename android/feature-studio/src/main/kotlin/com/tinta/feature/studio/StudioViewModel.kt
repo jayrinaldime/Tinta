@@ -202,6 +202,8 @@ class StudioViewModel(
             it.copy(
                 slide = slide,
                 selectedTextLayerId = null,
+                selectedImageLayerId = null,
+                selectedShapeLayerId = null,
                 isEditingBackground = false,
                 showNewCanvasConfirmDialog = false,
                 showOriginal = false,
@@ -209,6 +211,57 @@ class StudioViewModel(
         }
         persist(slide)
         return slide
+    }
+
+    /**
+     * Replaces the background photo of the currently loaded slide while preserving its identity,
+     * label, orientation, and all foreground overlays (text, image, and shape layers).
+     *
+     * Falls back to [startWithNewPhoto] if no slide is currently loaded.
+     */
+    fun replaceBackgroundPhoto(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        sourceFile: String? = null,
+        thumbFile: String? = null,
+    ): SlideItem {
+        val existing =
+            _uiState.value.slide
+                ?: return startWithNewPhoto(
+                    label = "Artwork",
+                    sourceWidth = sourceWidth,
+                    sourceHeight = sourceHeight,
+                )
+        val nextAdjustments =
+            if (!existing.usesPhotoBackground &&
+                existing.adjustments == ImageAdjustments(preset = ProcessingPreset.CRISP_GRAPHIC)
+            ) {
+                ImageAdjustments()
+            } else {
+                existing.adjustments
+            }
+        val updated =
+            existing.copy(
+                sourceFile = sourceFile ?: existing.sourceFile.ifBlank { "${existing.id}.jpg" },
+                thumbFile = thumbFile ?: existing.thumbFile.ifBlank { "${existing.id}.thumb.png" },
+                sourceWidth = sourceWidth.coerceAtLeast(1),
+                sourceHeight = sourceHeight.coerceAtLeast(1),
+                transform = CropTransform(),
+                adjustments = nextAdjustments,
+                background = CanvasBackground.Photo,
+            )
+        _uiState.update {
+            it.copy(
+                slide = updated,
+                selectedTextLayerId = null,
+                selectedImageLayerId = null,
+                selectedShapeLayerId = null,
+                showNewCanvasConfirmDialog = false,
+                showOriginal = false,
+            )
+        }
+        persist(updated)
+        return updated
     }
 
     /**

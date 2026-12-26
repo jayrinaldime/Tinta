@@ -246,9 +246,17 @@ private fun TintaAppShell(
     ) {
         runCatching {
             dest.parentFile?.mkdirs()
-            val targetW = 160
-            val targetH = ((bitmap.height.toFloat() / bitmap.width.coerceAtLeast(1)) * targetW).toInt().coerceAtLeast(1)
-            val scaled = bitmap.scale(targetW, targetH, filter = true)
+            val targetShortEdge = 276
+            val shortEdge = minOf(bitmap.width, bitmap.height).coerceAtLeast(1)
+            val scaled =
+                if (shortEdge <= targetShortEdge) {
+                    bitmap
+                } else {
+                    val scale = targetShortEdge.toFloat() / shortEdge
+                    val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                    val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                    bitmap.scale(targetW, targetH, filter = false)
+                }
             FileOutputStream(dest).use { out ->
                 scaled.compress(Bitmap.CompressFormat.PNG, 90, out)
             }
@@ -279,28 +287,116 @@ private fun TintaAppShell(
         }
     }
 
-    fun refreshQueueThumbnails(projectId: String?) {
-        val slides = slideshowViewModel.uiState.value.slides
+    suspend fun renderFullSlidePreview(
+        projectId: String?,
+        slide: SlideItem,
+        fallbackOrientation: ProjectOrientation,
+        previewScaleDivisor: Int = 1,
+    ): Bitmap? {
+        val slideOrientation = slide.effectiveOrientation(fallbackOrientation)
+        val currentStudioSlide = studioState.slide
+        val currentRendered = renderedResult
+        if (
+            previewScaleDivisor == 1 &&
+            currentStudioSlide != null &&
+            currentStudioSlide == slide &&
+            studioState.orientation == slideOrientation &&
+            currentRendered != null
+        ) {
+            return currentRendered.previewBitmap
+        }
+        val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
+        val targetWidth = spec.logicalWidth(slideOrientation)
+        val targetHeight = spec.logicalHeight(slideOrientation)
         val dir = activeSlidesDir(projectId)
-        scope.launch {
-            val loaded =
-                withContext(Dispatchers.IO) {
-                    buildMap<String, Bitmap> {
-                        slides.forEach { slide ->
-                            val thumbFile = File(dir, slide.thumbFile)
-                            val bmp =
-                                if (thumbFile.isFile) {
-                                    BitmapFactory.decodeFile(thumbFile.absolutePath)
-                                } else {
-                                    val src = File(dir, slide.sourceFile)
-                                    if (src.isFile) BitmapFactory.decodeFile(src.absolutePath) else null
-                                }
-                            if (bmp != null) put(slide.id, bmp)
+        return withContext(Dispatchers.Default) {
+            val source =
+                if (slide.usesPhotoBackground) {
+                    val srcFile = File(dir, slide.sourceFile)
+                    if (!srcFile.isFile) return@withContext null
+                    BitmapFactory.decodeFile(srcFile.absolutePath) ?: return@withContext null
+                } else {
+                    null
+                }
+            val slideOverlays =
+                buildMap<String, Bitmap> {
+                    slide.imageLayers.forEach { img ->
+                        val file = File(dir, img.assetFileName)
+                        if (file.isFile) {
+                            val decoded = BitmapFactory.decodeFile(file.absolutePath)
+                            if (decoded != null) put(img.assetFileName, decoded)
                         }
                     }
                 }
+            try {
+                EInkPreviewRenderer
+                    .render(
+                        context = context,
+                        source = source,
+                        transform = slide.transform,
+                        adjustments = slide.adjustments,
+                        textLayers = slide.textLayers,
+                        background = slide.effectiveBackground,
+                        imageLayers = slide.imageLayers,
+                        shapeLayers = slide.shapeLayers,
+                        overlayBitmaps = slideOverlays,
+                        targetWidth = targetWidth,
+                        targetHeight = targetHeight,
+                        previewScaleDivisor = previewScaleDivisor,
+                    ).previewBitmap
+            } finally {
+                slideOverlays.values.forEach { it.recycle() }
+                source?.recycle()
+            }
+        }
+    }
+
+    fun refreshQueueThumbnails(projectId: String?) {
+        val slides = slideshowViewModel.uiState.value.slides
+        val fallbackOrientation = slideshowViewModel.uiState.value.orientation
+        val dir = activeSlidesDir(projectId)
+        scope.launch {
+            val (loaded, slidesToUpgrade) =
+                withContext(Dispatchers.IO) {
+                    val map = mutableMapOf<String, Bitmap>()
+                    val upgrade = mutableListOf<SlideItem>()
+                    slides.forEach { slide ->
+                        val thumbFile = File(dir, slide.thumbFile)
+                        val bmp =
+                            if (thumbFile.isFile) {
+                                BitmapFactory.decodeFile(thumbFile.absolutePath)
+                            } else {
+                                null
+                            }
+                        if (bmp != null) {
+                            map[slide.id] = bmp
+                            if (minOf(bmp.width, bmp.height) < 276) {
+                                upgrade.add(slide)
+                            }
+                        } else {
+                            upgrade.add(slide)
+                        }
+                    }
+                    map to upgrade
+                }
             queueThumbnails.clear()
             queueThumbnails.putAll(loaded)
+
+            // Upgrade missing or legacy 160px thumbnails to crisp E-Ink-rendered grid previews.
+            slidesToUpgrade.forEach { slide ->
+                if (slideshowViewModel.uiState.value.activeProjectId != projectId) return@forEach
+                val rendered =
+                    renderFullSlidePreview(
+                        projectId = projectId,
+                        slide = slide,
+                        fallbackOrientation = fallbackOrientation,
+                        previewScaleDivisor = 2,
+                    ) ?: return@forEach
+                withContext(Dispatchers.IO) {
+                    writeThumbnailFile(rendered, File(dir, slide.thumbFile))
+                }
+                queueThumbnails[slide.id] = rendered
+            }
         }
     }
 
@@ -374,37 +470,76 @@ private fun TintaAppShell(
         }
     }
 
-    fun importSingleUriIntoStudio(uri: Uri) {
+    fun importSingleUriIntoStudio(
+        uri: Uri,
+        replaceExisting: Boolean = true,
+    ) {
         scope.launch {
             val projectId = studioState.activeProjectId
-            val slideId = newEntityId()
+            val existingSlide = if (replaceExisting) studioViewModel.uiState.value.slide else null
+            val slideId = existingSlide?.id ?: newEntityId()
+            val sourceFileName = existingSlide?.sourceFile?.ifBlank { "$slideId.jpg" } ?: "$slideId.jpg"
+            val thumbFileName = existingSlide?.thumbFile?.ifBlank { "$slideId.thumb.png" } ?: "$slideId.thumb.png"
             val dir = activeSlidesDir(projectId)
-            val sourceFile = File(dir, "$slideId.jpg")
-            val thumbFile = File(dir, "$slideId.thumb.png")
+            val sourceFile = File(dir, sourceFileName)
+            val thumbFile = File(dir, thumbFileName)
             val copied =
                 withContext(Dispatchers.IO) {
-                    runCatching {
-                        val result = imageCopier.copyFromUri(uri, sourceFile)
-                        val decoded = BitmapFactory.decodeFile(result.file.absolutePath)
-                        if (decoded != null) {
-                            writeThumbnailFile(decoded, thumbFile)
-                        }
-                        Triple(result, decoded, thumbFile)
-                    }.getOrNull()
+                    val tempFile = if (existingSlide != null) File(dir, "$slideId.tmp.jpg") else sourceFile
+                    val resultPair =
+                        runCatching {
+                            val result = imageCopier.copyFromUri(uri, tempFile)
+                            val decoded = BitmapFactory.decodeFile(result.file.absolutePath)
+                            if (decoded != null) {
+                                if (tempFile != sourceFile) {
+                                    if (!tempFile.renameTo(sourceFile)) {
+                                        tempFile.copyTo(sourceFile, overwrite = true)
+                                        tempFile.delete()
+                                    }
+                                } else {
+                                    writeThumbnailFile(decoded, thumbFile)
+                                }
+                            } else if (tempFile != sourceFile) {
+                                tempFile.delete()
+                            }
+                            Triple(result, decoded, thumbFile)
+                        }.getOrNull()
+                    if (resultPair == null && tempFile != sourceFile) {
+                        tempFile.delete()
+                    }
+                    resultPair
                 }
             if (copied != null) {
                 val (info, decoded, _) = copied
                 if (decoded != null) {
                     sourceBitmap = decoded
                     val slide =
-                        studioViewModel.startWithNewPhoto(
-                            label = "Artwork",
-                            sourceWidth = info.width,
-                            sourceHeight = info.height,
-                            slideId = slideId,
-                        )
-                    slideshowViewModel.upsertSlide(slide)
-                    refreshQueueThumbnails(projectId)
+                        if (existingSlide != null) {
+                            studioViewModel.replaceBackgroundPhoto(
+                                sourceWidth = info.width,
+                                sourceHeight = info.height,
+                                sourceFile = sourceFileName,
+                                thumbFile = thumbFileName,
+                            )
+                        } else {
+                            studioViewModel.startWithNewPhoto(
+                                label = "Artwork",
+                                sourceWidth = info.width,
+                                sourceHeight = info.height,
+                                slideId = slideId,
+                                sourceFile = sourceFileName,
+                                thumbFile = thumbFileName,
+                            )
+                        }
+                    val isAlreadyInSlideshow =
+                        slideshowViewModel.uiState.value.slides
+                            .any { it.id == slide.id }
+                    if (existingSlide == null || isAlreadyInSlideshow) {
+                        slideshowViewModel.upsertSlide(slide)
+                    }
+                    if (existingSlide == null) {
+                        refreshQueueThumbnails(projectId)
+                    }
                     selectedTab = TintaTab.STUDIO
                 } else {
                     snackbarHostState.showSnackbar("Could not decode that image.")
@@ -420,25 +555,44 @@ private fun TintaAppShell(
         scope.launch {
             val projectId = slideshowState.activeProjectId ?: studioState.activeProjectId
             val dir = activeSlidesDir(projectId)
+            val spec = displaysState.activeDisplay?.spec ?: TargetDeviceSpec()
+            val defaultOrientation = slideshowState.orientation
             val importedSlides =
-                withContext(Dispatchers.IO) {
+                withContext(Dispatchers.Default) {
                     uris.mapIndexedNotNull { idx, uri ->
                         runCatching {
                             val slideId = newEntityId()
                             val sourceFile = File(dir, "$slideId.jpg")
                             val thumbFile = File(dir, "$slideId.thumb.png")
                             val info = imageCopier.copyFromUri(uri, sourceFile)
+                            val slide =
+                                SlideItem(
+                                    id = slideId,
+                                    label = "Photo ${idx + 1}",
+                                    sourceWidth = info.width,
+                                    sourceHeight = info.height,
+                                )
                             val decoded = BitmapFactory.decodeFile(info.file.absolutePath)
                             if (decoded != null) {
-                                writeThumbnailFile(decoded, thumbFile)
+                                val slideOrientation = slide.effectiveOrientation(defaultOrientation)
+                                val rendered =
+                                    EInkPreviewRenderer.render(
+                                        context = context,
+                                        source = decoded,
+                                        transform = slide.transform,
+                                        adjustments = slide.adjustments,
+                                        textLayers = slide.textLayers,
+                                        background = slide.effectiveBackground,
+                                        targetWidth = spec.logicalWidth(slideOrientation),
+                                        targetHeight = spec.logicalHeight(slideOrientation),
+                                        previewScaleDivisor = 2,
+                                    )
+                                writeThumbnailFile(rendered.previewBitmap, thumbFile)
+                                rendered.previewBitmap.recycle()
+                                rendered.originalCroppedBitmap.recycle()
                                 decoded.recycle()
                             }
-                            SlideItem(
-                                id = slideId,
-                                label = "Photo ${idx + 1}",
-                                sourceWidth = info.width,
-                                sourceHeight = info.height,
-                            )
+                            slide
                         }.getOrNull()
                     }
                 }
@@ -554,7 +708,7 @@ private fun TintaAppShell(
         val req = pendingShare ?: return@LaunchedEffect
         onShareHandled()
         if (req.isSingle) {
-            importSingleUriIntoStudio(req.uris.first())
+            importSingleUriIntoStudio(req.uris.first(), replaceExisting = false)
         } else {
             importMultipleUrisIntoSlideshow(req.uris)
         }
@@ -1157,6 +1311,13 @@ private fun TintaAppShell(
                             },
                             onEditSlide = { slide ->
                                 loadSlideIntoStudio(slideshowState.activeProjectId, slide)
+                            },
+                            onRenderFullscreenSlide = { slide ->
+                                renderFullSlidePreview(
+                                    projectId = slideshowState.activeProjectId,
+                                    slide = slide,
+                                    fallbackOrientation = slideshowState.orientation,
+                                )
                             },
                             onOpenFullscreen = { index -> slideshowViewModel.openFullscreen(index) },
                             onCloseFullscreen = { slideshowViewModel.closeFullscreen() },
