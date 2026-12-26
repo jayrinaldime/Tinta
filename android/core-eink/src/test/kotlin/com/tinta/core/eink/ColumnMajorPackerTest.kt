@@ -140,4 +140,40 @@ class ColumnMajorPackerTest {
         // Physical (x=551, y=766) is White (0x1), (x=551, y=767) is Green (0x6) -> last byte = 0x16
         assertEquals(0x16.toByte(), ccwPacked[ccwPacked.lastIndex])
     }
+
+    @Test
+    fun `portrait upside down rotates 180 degrees into physical 552x768 buffer`() {
+        val physW = 552
+        val physH = 768
+        val indices = IntArray(physW * physH) { 1 } // White
+        indices[0 * physW + 0] = 3 // Red at TL
+        indices[0 * physW + (physW - 1)] = 5 // Blue at TR
+        indices[(physH - 1) * physW + 0] = 4 // Green at BL
+        indices[(physH - 1) * physW + (physW - 1)] = 2 // Yellow at BR
+
+        val rotated =
+            ColumnMajorPacker.rotateForPhysicalBuffer(
+                indices = indices,
+                physicalWidth = physW,
+                physicalHeight = physH,
+                orientation = ProjectOrientation.PORTRAIT_UPSIDE_DOWN,
+            )
+        assertEquals(2, rotated[0 * physW + 0]) // BR -> TL
+        assertEquals(4, rotated[0 * physW + (physW - 1)]) // BL -> TR
+        assertEquals(5, rotated[(physH - 1) * physW + 0]) // TR -> BL
+        assertEquals(3, rotated[(physH - 1) * physW + (physW - 1)]) // TL -> BR
+
+        val packed =
+            ColumnMajorPacker.pack4bppWithOrientation(
+                indices = indices,
+                physicalWidth = physW,
+                physicalHeight = physH,
+                orientation = ProjectOrientation.PORTRAIT_UPSIDE_DOWN,
+            )
+        assertEquals(ColumnMajorPacker.EXPECTED_552X768_BYTES, packed.size)
+        // Physical (0,0)=Yellow(0x2), (0,1)=White(0x1) -> 0x21
+        assertEquals(0x21.toByte(), packed[0])
+        // Physical (551,766)=White(0x1), (551,767)=Red(0x3) -> 0x13
+        assertEquals(0x13.toByte(), packed[packed.lastIndex])
+    }
 }
