@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,58 +35,61 @@ enum class TintaTab {
 }
 
 /**
- * Floating 2-tab bottom navigation pill (**Studio** & **Slideshow** with live queue badge).
+ * Top segmented 2-tab switcher (**Studio** & **Slideshow** with live queue badge) placed directly
+ * beneath the project/display header so the entire bottom edge stays dedicated to workspace actions.
  */
 @Composable
-fun TintaBottomNavBar(
+fun TintaTopTabBar(
     selectedTab: TintaTab,
     slideshowCount: Int,
     onSelectTab: (TintaTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier =
             modifier
-                .padding(horizontal = 24.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-            shadowElevation = 10.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                NavTabItem(
-                    label = "Studio",
-                    icon = Icons.Default.Tune,
-                    selected = selectedTab == TintaTab.STUDIO,
-                    badgeCount = 0,
-                    onClick = { onSelectTab(TintaTab.STUDIO) },
-                )
-                NavTabItem(
-                    label = "Slideshow",
-                    icon = Icons.Default.Collections,
-                    selected = selectedTab == TintaTab.SLIDESHOW,
-                    badgeCount = slideshowCount,
-                    onClick = { onSelectTab(TintaTab.SLIDESHOW) },
-                )
-            }
+            TopTabItem(
+                label = "Studio",
+                icon = Icons.Default.Tune,
+                selected = selectedTab == TintaTab.STUDIO,
+                badgeCount = 0,
+                onClick = { onSelectTab(TintaTab.STUDIO) },
+                modifier = Modifier.weight(1f),
+            )
+            TopTabItem(
+                label = "Slideshow",
+                icon = Icons.Default.Collections,
+                selected = selectedTab == TintaTab.SLIDESHOW,
+                badgeCount = slideshowCount,
+                onClick = { onSelectTab(TintaTab.SLIDESHOW) },
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
 
 @Composable
-private fun NavTabItem(
+private fun TopTabItem(
     label: String,
     icon: ImageVector,
     selected: Boolean,
     badgeCount: Int,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val bg =
         if (selected) {
@@ -102,18 +106,19 @@ private fun NavTabItem(
 
     Row(
         modifier =
-            Modifier
-                .clip(RoundedCornerShape(999.dp))
+            modifier
+                .clip(RoundedCornerShape(10.dp))
                 .background(bg)
                 .clickable(onClick = onClick)
-                .padding(horizontal = 18.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = fg,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(16.dp),
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
